@@ -28,6 +28,7 @@ import shlex
 import subprocess
 import sys
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1147,6 +1148,149 @@ def investigate_dataset() -> int:
     return 0
 
 
+
+# ---------------------------------------------------------------------------
+# CSV, stratified sample, and ZIP deliverables
+# ---------------------------------------------------------------------------
+
+def create_csv_deliverables(args: argparse.Namespace) -> int:
+    """Create CSV deliverables from the final enriched Parquet without changing it.
+
+    --create-csv creates the full CSV.
+    --create-sample creates a deterministic 150-row sample (10 per project).
+    --create-csv-zip creates the full CSV if needed, then packages it in a ZIP.
+    Existing deliverables are preserved rather than overwritten.
+    """
+    paths = output_paths()
+    parquet_path = paths["final"]
+    if not parquet_path.is_file():
+        raise FileNotFoundError(
+            f"Final enriched Parquet not found: {parquet_path}. "
+            "Run --finalize-only first."
+        )
+
+    full_csv_path = OUTPUT_DIR / "apachejit_enriched_v2.csv"
+    sample_dir = OUTPUT_DIR / "samples"
+    sample_path = sample_dir / "apachejit_enriched_v2_sample_150.csv"
+    zip_path = OUTPUT_DIR / "apachejit_enriched_v2.zip"
+
+    print("CSV DELIVERABLE CREATION")
+    print(f"Source Parquet: {parquet_path}")
+
+    # Read the authoritative enriched Parquet once. The source remains read-only.
+    df = pd.read_parquet(parquet_path)
+
+    required = {"project", "commit_id", "added_lines", "deleted_lines"}
+    missing = sorted(required - set(df.columns))
+    if missing:
+        raise KeyError(f"Final Parquet is missing required columns: {missing}")
+    if df.empty:
+        raise ValueError("Final Parquet contains no rows.")
+    if df[["project", "commit_id"]].isna().any().any():
+        raise ValueError("Null project or commit_id values found in final Parquet.")
+    if df.duplicated(["project", "commit_id"]).any():
+        raise ValueError("Duplicate (project, commit_id) keys found in final Parquet.")
+
+    def csv_ready(frame: pd.DataFrame) -> pd.DataFrame:
+        """Serialize line arrays as JSON strings while preserving null arrays."""
+        result = frame.copy()
+        for column in ("added_lines", "deleted_lines"):
+            serialized = []
+            for value in result[column]:
+                is_null = (
+                    value is None
+                    or value is pd.NA
+                    or (isinstance(value, float) and np.isnan(value))
+                )
+                serialized.append(
+                    None if is_null else json.dumps(
+                        normalize_lines(value), ensure_ascii=False
+                    )
+                )
+            result[column] = serialized
+        return result
+
+    def write_csv_if_missing(frame: pd.DataFrame, destination: Path) -> bool:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            print(f"[SKIP] Existing output preserved: {destination}")
+            return False
+        temporary = destination.with_name(
+            f".{destination.stem}.{os.getpid()}.temporary{destination.suffix}"
+        )
+        try:
+            frame.to_csv(temporary, index=False, encoding="utf-8")
+            try:
+                os.link(temporary, destination)
+            except FileExistsError:
+                print(f"[SKIP] Output appeared during write; preserved: {destination}")
+                return False
+            print(f"[WRITE] {destination}")
+            return True
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+
+    def ensure_full_csv() -> None:
+        if not full_csv_path.exists():
+            write_csv_if_missing(csv_ready(df), full_csv_path)
+        else:
+            print(f"[SKIP] Existing full CSV preserved: {full_csv_path}")
+
+    if args.create_csv:
+        ensure_full_csv()
+        print(f"Full CSV rows: {len(df):,}; columns: {len(df.columns):,}")
+
+    if args.create_sample:
+        project_counts = df["project"].value_counts()
+        if (project_counts < 10).any():
+            too_small = project_counts[project_counts < 10].to_dict()
+            raise ValueError(
+                "Cannot create a 10-per-project sample; projects with fewer "
+                f"than 10 rows: {too_small}"
+            )
+        sample = (
+            df.groupby("project", group_keys=False, sort=True)
+            .sample(n=10, random_state=42)
+            .sort_values(["project", "commit_id"], kind="stable")
+            .reset_index(drop=True)
+        )
+        if len(sample) != 150 or sample["project"].nunique() != 15:
+            raise RuntimeError(
+                "Stratified sample validation failed: expected 150 rows "
+                "from exactly 15 projects."
+            )
+        write_csv_if_missing(csv_ready(sample), sample_path)
+        print(f"Sample rows: {len(sample):,}; projects: {sample['project'].nunique()}")
+
+    if args.create_csv_zip:
+        ensure_full_csv()
+        if zip_path.exists():
+            print(f"[SKIP] Existing ZIP preserved: {zip_path}")
+        else:
+            zip_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = zip_path.with_name(
+                f".{zip_path.stem}.{os.getpid()}.temporary{zip_path.suffix}"
+            )
+            try:
+                with zipfile.ZipFile(
+                    temporary, mode="w", compression=zipfile.ZIP_DEFLATED
+                ) as archive:
+                    archive.write(full_csv_path, arcname=full_csv_path.name)
+                try:
+                    os.link(temporary, zip_path)
+                except FileExistsError:
+                    print(f"[SKIP] ZIP appeared during write; preserved: {zip_path}")
+                else:
+                    print(f"[WRITE] {zip_path}")
+            finally:
+                if temporary.exists():
+                    temporary.unlink()
+
+    print("CSV deliverable operation complete.")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Extraction workflow retained for future use
 # ---------------------------------------------------------------------------
@@ -1489,6 +1633,21 @@ def main() -> int:
         help="Run read-only dataset checks and write a structured Excel report with separate comparison tables."
     )
     mode.add_argument(
+        "--create-csv",
+        action="store_true",
+        help="Create the full CSV from the final enriched Parquet."
+    )
+    mode.add_argument(
+        "--create-sample",
+        action="store_true",
+        help="Create a deterministic 150-row sample with 10 rows per project."
+    )
+    mode.add_argument(
+        "--create-csv-zip",
+        action="store_true",
+        help="Create the full CSV if needed and package it in a ZIP."
+    )
+    mode.add_argument(
         "--test",
         action="store_true",
         help="Extract a small test batch (uses Git and updates checkpoints)."
@@ -1523,6 +1682,8 @@ def main() -> int:
         return finalize_existing_checkpoints()
     if args.investigate:
         return investigate_dataset()
+    if args.create_csv or args.create_sample or args.create_csv_zip:
+        return create_csv_deliverables(args)
     return run_extraction(args)
 
 
