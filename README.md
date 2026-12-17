@@ -38,15 +38,26 @@ apachejit_enrichment/
 │   ├── apachejit_enriched_v2.parquet
 │   ├── extraction_coverage.csv
 │   ├── unresolved_commit_extraction.csv
-│   ├── investigation_report.xlsx
 │   ├── apachejit_enriched_v2.csv
 │   ├── apachejit_enriched_v2.zip
-│   └── samples/
-│       └── apachejit_enriched_v2_sample_150.csv
-└── extract_experiment.py
+│   ├── samples/
+│   │   └── apachejit_enriched_v2_sample_150.csv
+│   └── investigation/
+│       ├── investigation_report.xlsx
+│       ├── baseline_long_messages.csv
+│       └── baseline_long_messages.txt
+├── notebooks/
+│   └── ApacheJIT_Dataset_Completion.ipynb
+├── investigation/
+│   └── long_commit_messages_investigation.py
+├── experiment/
+│   ├── extract_la_ld_code.py
+│   ├── preprocess_commit_messages.py
+│   └── encode_commit_messages.py
+└── README.md
 ```
 
-The script resolves paths relative to its own directory by default. The `inputs/` directory must contain the original enriched dataset. Extraction modes also require the corresponding bare Git repositories under `git_repos/`.
+The experiment and investigation scripts resolve paths from the project root, not from their own subdirectories. The `inputs/` directory must contain the original enriched dataset. Extraction modes also require the corresponding bare Git repositories under `git_repos/`.
 
 ## Requirements and setup
 
@@ -71,14 +82,14 @@ python -m pip show pandas numpy pyarrow openpyxl
 git --version
 ```
 
-## Running the script
+## Running the extraction workflow
 
 Run commands from the project directory, with the virtual environment activated.
 
 ### 1. Finalize the enriched Parquet dataset
 
 ```bash
-python extract_experiment.py --finalize-only
+python experiment/extract_la_ld_code.py --finalize-only
 ```
 
 Builds the final enriched Parquet dataset using:
@@ -93,12 +104,12 @@ Existing final outputs and reports are preserved rather than overwritten.
 ### 2. Run the investigation and generate the Excel report
 
 ```bash
-python extract_experiment.py --investigate
+python experiment/extract_la_ld_code.py --investigate
 ```
 
 Performs dataset-level checks and independently recomputes Git diffs for two manually audited Apache Hive commits. It generates:
 
-`outputs/investigation_report.xlsx`
+`outputs/investigation/investigation_report.xlsx`
 
 This mode requires the final Parquet dataset and the local Apache Hive bare repository.
 
@@ -107,7 +118,7 @@ This mode requires the final Parquet dataset and the local Apache Hive bare repo
 ### 3. Export the full dataset as CSV
 
 ```bash
-python extract_experiment.py --create-csv
+python experiment/extract_la_ld_code.py --create-csv
 ```
 
 Creates:
@@ -119,7 +130,7 @@ The `added_lines` and `deleted_lines` columns are serialized as JSON arrays with
 ### 4. Create the 150-row sample
 
 ```bash
-python extract_experiment.py --create-sample
+python experiment/extract_la_ld_code.py --create-sample
 ```
 
 Creates:
@@ -136,7 +147,7 @@ This is an illustrative, equally allocated project sample. It is **not statistic
 ### 5. Package the full CSV into a ZIP archive
 
 ```bash
-python extract_experiment.py --create-csv-zip
+python experiment/extract_la_ld_code.py --create-csv-zip
 ```
 
 Creates:
@@ -148,13 +159,13 @@ If the full CSV does not exist, the script creates it first. The ZIP archive con
 ### 6. Run a small extraction test
 
 ```bash
-python extract_experiment.py --test --limit 10
+python experiment/extract_la_ld_code.py --test --limit 10
 ```
 
 Processes at most 10 eligible commits. The limit can be changed:
 
 ```bash
-python extract_experiment.py --test --limit 25
+python experiment/extract_la_ld_code.py --test --limit 25
 ```
 
 **Important:** Test mode uses Git and updates the extraction checkpoints. It is not a read-only validation command.
@@ -162,7 +173,7 @@ python extract_experiment.py --test --limit 25
 ### 7. Run full extraction
 
 ```bash
-python extract_experiment.py --run-full
+python experiment/extract_la_ld_code.py --run-full
 ```
 
 Processes all eligible commits using the local bare repositories. Extraction is checkpointed in batches of 100 commits, and failed commits can be retried up to three attempts.
@@ -170,7 +181,7 @@ Processes all eligible commits using the local bare repositories. Extraction is 
 After extraction, run finalization separately:
 
 ```bash
-python extract_experiment.py --finalize-only
+python experiment/extract_la_ld_code.py --finalize-only
 ```
 
 ## Command-line options
@@ -192,10 +203,36 @@ The script accepts one workflow mode per execution:
 Example using a different project directory:
 
 ```bash
-python extract_experiment.py --finalize-only --base-dir "/path/to/apachejit_enrichment"
+python experiment/extract_la_ld_code.py --finalize-only --base-dir "/path/to/apachejit_enrichment"
 ```
 
 The workflow modes are mutually exclusive. Run each required operation as a separate command.
+
+## Commit-message preprocessing
+
+Run the existing preprocessing self-tests and generate the full and 150-row sample outputs:
+
+```bash
+python experiment/preprocess_commit_messages.py
+```
+
+The source `commit_message` column is preserved. The processed datasets contain exactly one cleaned-message column, `commit_message_clean`, generated directly from the original message. Any prior intermediate columns such as `commit_message_clean_v2` or `commit_message_clean_v3` are omitted from the final outputs.
+
+The final cleaned outputs are:
+
+- `outputs/apachejit_commit_messages_preprocessed.parquet`
+- `outputs/apachejit_commit_messages_preprocessed.csv`
+- `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv`
+
+## Long-message investigation
+
+After preprocessing, run the existing baseline investigation:
+
+```bash
+python investigation/long_commit_messages_investigation.py
+```
+
+It reads `outputs/apachejit_commit_messages_preprocessed.parquet` and writes `baseline_long_messages.csv` and `baseline_long_messages.txt` under `outputs/investigation/`. The comparative cleaning investigation is not implemented yet.
 
 ## Extraction methodology
 
@@ -248,13 +285,18 @@ The two-commit manual audit is a limited validation and should not be interprete
 
 ## Main deliverables
 
-- `apachejit_enriched_v2.parquet` — full enriched dataset in Parquet format.
-- `apachejit_enriched_v2.csv` — full enriched dataset in CSV format.
-- `apachejit_enriched_v2.zip` — ZIP archive containing the full CSV.
-- `apachejit_enriched_v2_sample_150.csv` — illustrative 150-row sample.
-- `investigation_report.xlsx` — dataset investigation and two-commit Git comparison.
-- `commit_extraction_status.parquet` and `commit_file_changes.parquet` — extraction checkpoints.
-- `extract_experiment.py` — extraction, finalization, investigation, and export script.
+- `outputs/apachejit_enriched_v2.parquet` — full enriched dataset in Parquet format.
+- `outputs/apachejit_enriched_v2.csv` — full enriched dataset in CSV format.
+- `outputs/apachejit_enriched_v2.zip` — ZIP archive containing the full CSV.
+- `outputs/samples/apachejit_enriched_v2_sample_150.csv` — illustrative 150-row sample.
+- `outputs/investigation/investigation_report.xlsx` — dataset investigation and two-commit Git comparison.
+- `outputs/investigation/baseline_long_messages.csv` and `baseline_long_messages.txt` — long-message investigation outputs.
+- `outputs/apachejit_commit_messages_preprocessed.parquet` and `.csv` — preprocessed full dataset with `commit_message_clean`.
+- `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv` — preprocessed 150-row sample.
+- `outputs/commit_extraction_status.parquet` and `outputs/commit_file_changes.parquet` — extraction checkpoints.
+- `experiment/extract_la_ld_code.py` — extraction, finalization, investigation, and export script.
+- `experiment/preprocess_commit_messages.py` — commit-message preprocessing script.
+- `investigation/long_commit_messages_investigation.py` — baseline long-message investigation script.
 
 ## Reproducibility note
 

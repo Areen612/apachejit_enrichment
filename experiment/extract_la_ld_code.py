@@ -2,7 +2,7 @@
 """ApacheJIT Experiment 2 extraction and safe finalization.
 
 Default workflow for the current task:
-    python3.12 extract_experiment.py --finalize-only
+    python3.12 experiment/extract_la_ld_code.py --finalize-only
 
 Finalization reads the Experiment 1 CSV plus the existing commit-level and
 file-level Parquet checkpoints. It does not invoke Git, inspect repositories,
@@ -10,11 +10,11 @@ or rerun extraction. It writes only missing output files and never overwrites
 an existing output.
 
 Investigation mode writes a formatted Excel report:
-    python3.12 extract_experiment.py --investigate
+    python3.12 experiment/extract_la_ld_code.py --investigate
 
 Extraction modes are retained for future use:
-    python3.12 extract_experiment.py --test --limit 10
-    python3.12 extract_experiment.py --run-full
+    python3.12 experiment/extract_la_ld_code.py --test --limit 10
+    python3.12 experiment/extract_la_ld_code.py --run-full
 
 Requires Python 3.10+, pandas, numpy, pyarrow, and openpyxl.
 """
@@ -41,7 +41,7 @@ import pandas as pd
 # Project paths and experiment configuration
 # ---------------------------------------------------------------------------
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 
 DRIVE_ROOT = BASE_DIR
 ORIGINAL_REPO_DIR = BASE_DIR / "git_repos"
@@ -634,7 +634,7 @@ def investigate_dataset() -> int:
 
     Reads the original input CSV, final enriched Parquet, and the relevant
     local Git repository. It does not modify the dataset or extraction
-    checkpoints. It writes outputs/investigation_report.xlsx.
+    checkpoints. It writes outputs/investigation/investigation_report.xlsx.
     """
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -983,8 +983,8 @@ def investigate_dataset() -> int:
         ("Final Parquet", str(final_path)),
     ], columns=["Topic", "Explanation"])
 
-    report_path = OUTPUT_DIR / "investigation_report.xlsx"
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    report_path = OUTPUT_DIR / "investigation" / "investigation_report.xlsx"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
 
     with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
         # Overview sheet: two explicitly titled tables.

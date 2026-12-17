@@ -1,0 +1,1522 @@
+"""
+ApacheJIT Final Commit-Message Cleaning Pipeline
+================================================
+
+Input:
+    outputs/apachejit_enriched_v2.parquet
+    outputs/samples/apachejit_enriched_v2_sample_150.csv
+
+Final cleaned outputs:
+    outputs/apachejit_commit_messages_preprocessed.parquet
+    outputs/apachejit_commit_messages_preprocessed.csv
+    outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv
+
+The original commit_message column is preserved.
+The final cleaned column is commit_message_clean.
+Any previous intermediate cleaned-message columns are removed from the
+processed output before this column is generated from commit_message.
+
+Cleaning strategy:
+    1. Normalize Unicode characters and line endings.
+    2. Remove invisible control and formatting characters.
+    3. Extract issue IDs before removing URLs.
+    4. Remove recognized metadata trailers and URLs.
+    5. Remove fenced code blocks and identifiable inline code snippets.
+    6. Remove identifiable diffs, logs, stack traces, and configuration dumps.
+    7. Remove squashed commit-history sections and PR-template prompts.
+    8. Preserve developer-written explanations, test descriptions, and benchmark results.
+    9. Remove known placeholders and empty template sections.
+   10. Normalize whitespace and restore issue IDs from removed URLs.
+
+The original commit_message column is preserved, and the final cleaned
+column is written using the stable output filenames above.
+"""
+
+import argparse
+import re
+import unicodedata
+from pathlib import Path
+
+import pandas as pd
+
+
+# ==================================================
+# 1. CONFIGURATION
+# ==================================================
+
+# Determine the project root from the location of this script.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+# Define input and output directories.
+OUTPUT_DIR = PROJECT_ROOT / "outputs"
+SAMPLES_DIR = OUTPUT_DIR / "samples"
+
+# Full dataset input.
+FULL_INPUT_PATH = OUTPUT_DIR / "apachejit_enriched_v2.parquet"
+
+# Full dataset outputs.
+FULL_PARQUET_OUTPUT = (
+    OUTPUT_DIR / "apachejit_commit_messages_preprocessed.parquet"
+)
+
+FULL_CSV_OUTPUT = (
+    OUTPUT_DIR / "apachejit_commit_messages_preprocessed.csv"
+)
+
+# Existing 150-row sample input.
+SAMPLE_INPUT_PATH = (
+    SAMPLES_DIR / "apachejit_enriched_v2_sample_150.csv"
+)
+
+# Sample output.
+SAMPLE_CSV_OUTPUT = (
+    SAMPLES_DIR
+    / "apachejit_commit_messages_preprocessed_sample_150.csv"
+)
+
+# Dataset column names.
+MESSAGE_COLUMN = "commit_message"
+PROJECT_COLUMN = "project"
+CLEAN_COLUMN = "commit_message_clean"
+
+
+# ==================================================
+# 2. REGULAR EXPRESSIONS
+# ==================================================
+
+# Match Apache Jira-style issue identifiers.
+# Examples:
+#   AMQ-4909
+#   GROOVY-41
+#   ZEPPELIN-3882
+ISSUE_PATTERN = re.compile(
+    r"\b[A-Z][A-Z0-9]+-\d+\b",
+    re.IGNORECASE,
+)
+
+# Match HTTP, HTTPS, and www URLs.
+# Trailing punctuation is handled conservatively because URLs
+# may appear inside Markdown links or normal sentences.
+URL_PATTERN = re.compile(
+    r"""
+    \b
+    (?:
+        https?://
+        |
+        www\.
+    )
+    [^\s<>"']+
+    """,
+    flags=re.IGNORECASE | re.VERBOSE,
+)
+
+# Match email addresses.
+EMAIL_PATTERN = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+)
+
+# Recognized metadata trailers that do not describe the change itself.
+# These are removed when they appear as complete lines.
+METADATA_PATTERNS = [
+    re.compile(r"^\s*git-svn-id\s*:.*$", re.IGNORECASE),
+    re.compile(r"^\s*Signed-off-by\s*:.*$", re.IGNORECASE),
+    re.compile(r"^\s*Co-authored-by\s*:.*$", re.IGNORECASE),
+    re.compile(r"^\s*Reviewed-by\s*:.*$", re.IGNORECASE),
+    re.compile(r"^\s*Change-Id\s*:.*$", re.IGNORECASE),
+    re.compile(r"^\s*Differential Revision\s*:.*$", re.IGNORECASE),
+]
+
+# Recognized PR-template headings.
+# These headings help identify empty template sections after Markdown
+# heading markers have been removed.
+PR_TEMPLATE_HEADINGS = {
+    "what is this pr for",
+    "what type of pr is it",
+    "what is the jira issue",
+    "what changes were proposed in this pull request",
+    "why are the changes needed",
+    "why is this change necessary",
+    "how was this patch tested",
+    "how should this be tested",
+    "does this pr introduce any user-facing change",
+    "does this change require a documentation update",
+    "does this pr need documentation",
+    "is there anything else we should know",
+    "todos",
+    "todo",
+    "screenshots",
+    "questions",
+    "references",
+    "related issues",
+    "related issue",
+    "additional notes",
+    "additional information",
+}
+
+# Template headings that should be removed when their sections are empty.
+# A heading with actual content is retained.
+EMPTY_TEMPLATE_HEADINGS = {
+    "screenshots",
+    "questions",
+    "todos",
+    "todo",
+    "references",
+    "related issues",
+    "related issue",
+    "additional notes",
+    "additional information",
+}
+
+# Placeholder instructions that do not contain actual PR information.
+# These patterns are intentionally specific to avoid removing
+# meaningful descriptions written by developers.
+PLACEHOLDER_PATTERNS = [
+    re.compile(
+        r"^\s*put link here\b.*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*add (?:a )?link here\b.*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*insert (?:a )?link here\b.*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*describe (?:the )?(?:changes|screenshots) here\b.*$",
+        re.IGNORECASE,
+    ),
+]
+
+
+# ==================================================
+# 3. METADATA AND TEMPLATE DETECTION
+# ==================================================
+
+def is_metadata_line(line: str) -> bool:
+    """
+    Determine whether a line contains a recognized metadata trailer.
+
+    Metadata trailers such as git-svn-id, Signed-off-by, and Change-Id
+    usually contain repository or contributor information rather than
+    information about the defect or implemented change.
+
+    Args:
+        line: A single line from the original commit message.
+
+    Returns:
+        True if the line matches a recognized metadata pattern.
+        False otherwise.
+    """
+
+    return any(
+        pattern.match(line)
+        for pattern in METADATA_PATTERNS
+    )
+
+
+def remove_metadata_lines(text: str) -> str:
+    """
+    Remove recognized metadata lines from a commit message.
+
+    Only complete lines matching the metadata patterns are removed.
+    The remaining message content is preserved.
+
+    Args:
+        text: Normalized commit message.
+
+    Returns:
+        Commit message without recognized metadata trailers.
+    """
+
+    return "\n".join(
+        line
+        for line in text.split("\n")
+        if not is_metadata_line(line)
+    )
+
+
+def remove_placeholder_lines(text: str) -> str:
+    """
+    Remove predefined PR-template placeholder instructions.
+
+    Examples:
+        Put link here, and add [ISSUE-ID]
+        Add link here
+        Describe changes here
+
+    Actual developer-written descriptions and answers are retained.
+
+    Args:
+        text: Commit message after Markdown cleanup.
+
+    Returns:
+        Commit message without recognized placeholder instructions.
+    """
+
+    kept_lines = []
+
+    for line in text.split("\n"):
+
+        is_placeholder = any(
+            pattern.match(line)
+            for pattern in PLACEHOLDER_PATTERNS
+        )
+
+        if not is_placeholder:
+            kept_lines.append(line)
+
+    return "\n".join(kept_lines)
+
+
+# ==================================================
+# 4. NON-PROSE CONTENT CLEANING
+# ==================================================
+
+FENCED_BLOCK_PATTERN = re.compile(
+    r"(?ms)^[ \t]{0,3}(```+|~~~+)[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$"
+)
+
+INLINE_CODE_PATTERN = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+
+SQUASHED_HISTORY_PATTERN = re.compile(
+    r"(?im)^\s*(?:"
+    r"(?:closes|fixes|resolves)\s+#?\d+.*(?:squash|following commits)"
+    r"|squashes the following commits"
+    r"|the following commits were squashed"
+    r"|squashed commit history"
+    r")\s*:?.*$"
+)
+
+DIFF_START_PATTERN = re.compile(
+    r"^\s*(?:diff --git\s|Index:\s+\S+|@@\s+-?\d|"
+    r"\+\+\+\s+(?:[ab]/|\S)|---\s+(?:[ab]/|\S)|"
+    r"index\s+[0-9a-f]{6,}|new file mode\s+\d+|deleted file mode\s+\d+|"
+    r"similarity index\s+\d+%|rename (?:from|to)\s+|\\ No newline at end)"
+)
+
+STACK_TRACE_PATTERN = re.compile(
+    r"^\s*(?:at\s+[\w.$<>]+\([^)]*\)|"
+    r"Caused by:|Suppressed:|Traceback \(most recent call last\):|"
+    r"[\w.]+(?:Error|Exception):)"
+)
+
+LOG_PATTERN = re.compile(
+    r"(?i)^\s*(?:"
+    r"\[ERROR\]|\[WARNING\]|\[INFO\]|ERROR:|WARNING:|"
+    r"BUILD (?:FAILURE|SUCCESS)|FAILED:|"
+    r"FAILURE: Build failed|"
+    r"at\s+[\w.$<>]+\("
+    r")"
+)
+
+CONFIG_PATTERN = re.compile(
+    r"(?i)^\s*(?:"
+    r"(?:ldap|shiro|oauth|ssl|tls|jdbc|hadoop|spark)\.[\w.-]+\s*[=:]|"
+    r"(?:bindPassword|password|secret|clientSecret)\s*[=:]|"
+    r"<(?:configuration|property|bean|entry)\b"
+    r")"
+)
+
+AUTHOR_OR_REVIEW_METADATA_PATTERN = re.compile(
+    r"(?i)^\s*(?:author|reviewable|reviewed by|review link)\s*:\s*.*$"
+)
+
+
+def is_code_like_inline(value: str) -> bool:
+    """Identify inline source expressions while preserving plain identifiers."""
+    code_signals = (
+        "()", "{}", "[]", "=>", "->", "::", "==", "!=", "++", "--",
+        ";", "=", "/", "\\", "<", ">"
+    )
+    if any(signal in value for signal in code_signals):
+        return True
+    if re.search(r"\b[\w$]+\s*\([^)]*\)", value):
+        return True
+    if re.search(r"\.(?:java|scala|py|js|ts|xml|yml|yaml|json|conf|properties)\b", value, re.I):
+        return True
+    if "/" in value or "\\" in value:
+        return True
+    return False
+
+
+def remove_fenced_code_blocks(text: str) -> str:
+    """Remove the contents and delimiters of fenced blocks (backticks or tildes)."""
+    text = FENCED_BLOCK_PATTERN.sub("\n", text)
+    lines = text.split("\n")
+    result = []
+    inside_fence = False
+    fence_char = None
+    for line in lines:
+        match = re.match(r"^[ \t]{0,3}(```+|~~~+)", line)
+        if match:
+            token = match.group(1)
+            if not inside_fence:
+                inside_fence = True
+                fence_char = token[0]
+            elif token[0] == fence_char:
+                inside_fence = False
+                fence_char = None
+            continue
+        if not inside_fence:
+            result.append(line)
+    return "\n".join(result)
+
+
+def remove_inline_code_snippets(text: str) -> str:
+    """Remove inline code expressions, retaining ordinary backticked terms."""
+    def replace(match):
+        content = match.group(1).strip()
+        return " " if is_code_like_inline(content) else content
+    return INLINE_CODE_PATTERN.sub(replace, text)
+
+
+def remove_squashed_commit_history(text: str) -> str:
+    """Remove appended commit-history sections without removing the PR description."""
+    match = SQUASHED_HISTORY_PATTERN.search(text)
+    if match:
+        text = text[:match.start()]
+    return text
+
+
+def remove_non_prose_lines(text: str) -> str:
+    """
+    Remove identifiable un-fenced diffs, stack traces, logs, and config dumps.
+    Detection is intentionally line-based; ordinary explanatory prose is retained.
+    """
+    lines = text.split("\n")
+    kept = []
+    removing_block = False
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            if not removing_block:
+                kept.append(line)
+            continue
+
+        if DIFF_START_PATTERN.match(line):
+            removing_block = True
+            continue
+
+        if STACK_TRACE_PATTERN.match(line) or LOG_PATTERN.match(line):
+            removing_block = True
+            continue
+
+        if CONFIG_PATTERN.match(line):
+            removing_block = True
+            continue
+
+        if removing_block:
+            looks_technical = (
+                line.startswith((" ", "\t"))
+                or re.match(
+                    r"^\s*(?:[+-]|at\s|Caused by:|Suppressed:|[+|-]{1,3}\s|"
+                    r"index\s+[0-9a-f]{6,}|new file mode\s+\d+|"
+                    r"deleted file mode\s+\d+|similarity index\s+\d+%|"
+                    r"rename (?:from|to)\s+|\\ No newline at end|"
+                    r"[\w./$-]+\s*[=:]\s*\S)",
+                    line,
+                    re.I,
+                )
+                or re.match(r"^\s*(?:\[ERROR\]|\[WARNING\]|\[INFO\])", line, re.I)
+            )
+            if looks_technical:
+                continue
+            removing_block = False
+
+        if AUTHOR_OR_REVIEW_METADATA_PATTERN.match(line):
+            continue
+
+        kept.append(line)
+
+    # Remove consecutive un-fenced source-code lines. Requiring at least
+    # two code-like lines reduces the chance of deleting technical prose.
+    code_line_pattern = re.compile(
+        r"^\s*(?:"
+        r"(?:public|private|protected|static|final|class|interface|enum|def|"
+        r"function|import|package|return|const|var|let)\b|"
+        r"(?:if|for|while|switch)\s*\(|"
+        r"[{};]\s*$|"
+        r"\w+\s*=\s*[^=].*[;]$"
+        r")"
+    )
+    compacted = []
+    index = 0
+    while index < len(kept):
+        if code_line_pattern.match(kept[index]):
+            end = index
+            while end < len(kept) and (
+                not kept[end].strip()
+                or code_line_pattern.match(kept[end])
+                or kept[end].lstrip().startswith((".", ")", "}", "else", "catch", "+", "-"))
+            ):
+                end += 1
+            code_lines = [line for line in kept[index:end] if line.strip()]
+            if len(code_lines) >= 2:
+                index = end
+                continue
+        compacted.append(kept[index])
+        index += 1
+
+    return "\n".join(compacted)
+
+
+def remove_pr_template_prompts(text: str) -> str:
+    """Remove known PR-template questions while preserving their answers."""
+    kept = []
+    for line in text.split("\n"):
+        if normalize_heading(line) in PR_TEMPLATE_HEADINGS:
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+# ==================================================
+# 4. MARKDOWN CLEANING
+# ==================================================
+
+def clean_markdown_line(line: str) -> str:
+    """
+    Remove Markdown presentation syntax from a single line.
+
+    The actual text and technical content are retained.
+
+    Examples:
+        ### Heading                  -> Heading
+        - Task                       -> Task
+        * Task                       -> Task
+        - [x] Completed task         -> Completed task
+        1. First item                -> First item
+        > Quoted text                -> Quoted text
+        [ISSUE-123](https://...)     -> ISSUE-123
+        **Important**                -> Important
+        `someFunction()`             -> someFunction()
+
+    Technical punctuation inside the content is not intentionally removed.
+
+    Args:
+        line: A single commit-message line.
+
+    Returns:
+        Line with Markdown presentation syntax removed.
+    """
+
+    line = line.strip()
+
+    # Remove Markdown heading markers.
+    # Example: ### Heading -> Heading
+    line = re.sub(
+        r"^\s{0,3}#{1,6}\s+",
+        "",
+        line,
+    )
+
+    # Remove Markdown checkbox markers.
+    # Examples:
+    #   - [x] Task -> Task
+    #   - [ ] Task -> Task
+    line = re.sub(
+        r"^\s*[-*+]\s+\[[ xX]\]\s*",
+        "",
+        line,
+    )
+
+    # Remove ordinary Markdown list markers.
+    # Examples:
+    #   - Task -> Task
+    #   * Task -> Task
+    #   + Task -> Task
+    line = re.sub(
+        r"^\s*[-*+]\s+",
+        "",
+        line,
+    )
+
+    # Remove numbered Markdown list markers.
+    # Examples:
+    #   1. Task -> Task
+    #   2) Task -> Task
+    line = re.sub(
+        r"^\s*\d+[.)]\s+",
+        "",
+        line,
+    )
+
+    # Remove Markdown blockquote markers.
+    # Example: > Quoted text -> Quoted text
+    line = re.sub(
+        r"^\s*>\s?",
+        "",
+        line,
+    )
+
+    # Convert Markdown links into their visible text.
+    # This must happen before standalone URL removal.
+    # Example: [ISSUE-123](https://example.com) -> ISSUE-123
+    line = re.sub(
+        r"\[([^\]]+)\]\([^)]+\)",
+        r"\1",
+        line,
+    )
+
+    # Remove reference-style link formatting.
+    # Example: [ISSUE-123][1] -> ISSUE-123
+    line = re.sub(
+        r"\[([^\]]+)\]\[[^\]]*\]",
+        r"\1",
+        line,
+    )
+
+    # Remove Markdown bold formatting.
+    # Examples:
+    #   **important** -> important
+    #   __important__ -> important
+    line = re.sub(
+        r"(\*\*|__)(.*?)\1",
+        r"\2",
+        line,
+    )
+
+    # Remove Markdown italic formatting.
+    # Examples:
+    #   *important* -> important
+    #   _important_ -> important
+    line = re.sub(
+        r"(?<!\w)(\*|_)(.*?)\1(?!\w)",
+        r"\2",
+        line,
+    )
+
+    # Remove inline-code delimiters while preserving code content.
+    # Example: `someFunction()` -> someFunction()
+    line = re.sub(
+        r"`+",
+        "",
+        line,
+    )
+
+    return line.strip()
+
+
+def clean_markdown(text: str) -> str:
+    """
+    Apply Markdown cleanup to every line in a commit message.
+
+    Processing is performed line by line to preserve paragraph
+    boundaries and the original ordering of message content.
+
+    Args:
+        text: Commit message.
+
+    Returns:
+        Commit message with Markdown presentation syntax removed.
+    """
+
+    return "\n".join(
+        clean_markdown_line(line)
+        for line in text.split("\n")
+    )
+
+
+def normalize_heading(line: str) -> str:
+    """
+    Normalize a possible PR-template heading for comparison.
+
+    Markdown markers, trailing colons, and parenthetical qualifiers
+    are removed before checking whether a line matches a known heading.
+
+    Examples:
+        ### Screenshots (if appropriate) -> screenshots
+        What is this PR for?              -> what is this pr for?
+        Todos:                            -> todos
+
+    Args:
+        line: Potential heading line.
+
+    Returns:
+        Normalized lowercase heading text.
+    """
+
+    heading = line.strip()
+
+    # Remove Markdown heading markers if they are still present.
+    heading = re.sub(
+        r"^\s{0,3}#{1,6}\s+",
+        "",
+        heading,
+    )
+
+    # Remove parenthetical qualifiers.
+    # Example: Screenshots (if appropriate) -> Screenshots
+    heading = re.sub(
+        r"\s*\([^)]*\)",
+        "",
+        heading,
+    )
+
+    # Remove trailing heading punctuation such as colons and question marks.
+    heading = heading.rstrip(":?").strip().lower()
+
+    return heading
+
+
+def remove_empty_template_headings(text: str) -> str:
+    """
+    Remove recognized PR-template headings that have empty sections.
+
+    A section is considered empty when its heading is followed only by
+    blank lines and then another recognized PR-template heading or
+    the end of the message.
+
+    Headings with actual content are retained.
+
+    Example:
+        Screenshots (if appropriate)
+
+        What is this PR for?
+        Fix the parser.
+
+    Becomes:
+        What is this PR for?
+        Fix the parser.
+
+    Args:
+        text: Commit message after Markdown cleanup.
+
+    Returns:
+        Commit message without recognized empty PR-template sections.
+    """
+
+    lines = text.split("\n")
+
+    result = []
+
+    index = 0
+
+    while index < len(lines):
+
+        line = lines[index]
+
+        # Normalize the current line to detect a known template heading.
+        heading = normalize_heading(line)
+
+        # Only consider headings explicitly classified as removable
+        # when their sections are empty.
+        if heading in EMPTY_TEMPLATE_HEADINGS:
+
+            next_index = index + 1
+
+            # Skip blank lines to find the next meaningful line.
+            while (
+                next_index < len(lines)
+                and not lines[next_index].strip()
+            ):
+                next_index += 1
+
+            next_is_heading = False
+
+            if next_index < len(lines):
+
+                next_line = lines[next_index].strip()
+
+                next_heading = normalize_heading(next_line)
+
+                # The next line marks a new section if it is either:
+                #   1. A Markdown heading.
+                #   2. A recognized PR-template heading.
+                next_is_heading = (
+                    next_line.startswith("#")
+                    or next_heading in PR_TEMPLATE_HEADINGS
+                )
+
+            # Remove the current empty section heading and its
+            # surrounding blank lines if no meaningful content exists.
+            if next_index >= len(lines) or next_is_heading:
+
+                index = next_index
+                continue
+
+        # Preserve headings that contain content and all other lines.
+        result.append(line)
+
+        index += 1
+
+    return "\n".join(result)
+
+
+# ==================================================
+# 5. COMMIT MESSAGE CLEANING
+# ==================================================
+
+def clean_commit_message(value) -> str:
+    """
+    Produce a conservative, normalized commit-message representation.
+
+    The function removes formatting noise and recognized metadata
+    while preserving meaningful technical content.
+
+    Cleaning steps:
+        1. Handle missing messages.
+        2. Normalize Unicode characters.
+        3. Normalize line endings.
+        4. Remove invisible control and formatting characters.
+        5. Extract issue IDs before removing URLs.
+        6. Remove recognized metadata trailers.
+        7. Clean Markdown formatting and links.
+        8. Remove email addresses and remaining URLs.
+        9. Remove known placeholder instructions.
+       10. Remove recognized empty PR-template headings.
+       11. Normalize whitespace.
+       12. Restore issue IDs that appeared inside removed URLs.
+
+    Fenced code blocks, identifiable inline code, diffs, logs, stack traces,
+    configuration dumps, and appended squashed commit histories are removed.
+    Natural-language explanations, test descriptions, and benchmark results
+    are retained.
+
+    Args:
+        value: Original commit message.
+
+    Returns:
+        Cleaned commit message as a string.
+        Returns an empty string for missing values.
+    """
+
+    # Handle missing values.
+    if pd.isna(value):
+        return ""
+
+    text = str(value)
+
+    # Normalize Unicode representation.
+    text = unicodedata.normalize("NFKC", text)
+
+    # Normalize line endings.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Remove invisible control and formatting characters.
+    # Preserve newline and tab characters.
+    text = "".join(
+        char
+        for char in text
+        if char in "\n\t"
+        or unicodedata.category(char) not in {"Cc", "Cf"}
+    )
+
+    # Extract issue identifiers before removing URLs.
+    # This preserves identifiers embedded in Jira URLs.
+    issue_ids = ISSUE_PATTERN.findall(text)
+
+    # Remove recognized metadata trailers.
+    text = remove_metadata_lines(text)
+
+    # Remove appended squashed commit histories before processing the prose.
+    text = remove_squashed_commit_history(text)
+
+    # Remove all fenced code blocks, including source listings, logs, and configs.
+    text = remove_fenced_code_blocks(text)
+
+    # Remove identifiable un-fenced diffs, logs, stack traces, and config dumps.
+    text = remove_non_prose_lines(text)
+
+    # Remove inline source expressions before Markdown cleanup strips backticks.
+    text = remove_inline_code_snippets(text)
+
+    # Clean Markdown before removing URLs.
+    # This preserves visible text from Markdown links.
+    text = clean_markdown(text)
+
+    # Remove email addresses.
+    text = EMAIL_PATTERN.sub(" ", text)
+
+    # Remove remaining standalone URLs.
+    text = URL_PATTERN.sub(" ", text)
+
+    # Remove standard PR-template questions but keep developer-written answers.
+    text = remove_pr_template_prompts(text)
+
+    # Remove recognized PR-template placeholder instructions.
+    text = remove_placeholder_lines(text)
+
+    # Remove recognized empty PR-template sections.
+    text = remove_empty_template_headings(text)
+
+    # Normalize whitespace within each line while preserving
+    # paragraph boundaries between non-empty lines.
+    normalized_lines = []
+
+    for line in text.split("\n"):
+
+        line = re.sub(
+            r"[ \t]+",
+            " ",
+            line,
+        ).strip()
+
+        if line:
+            normalized_lines.append(line)
+
+    text = "\n".join(normalized_lines)
+
+    # Identify issue IDs that remain after cleaning.
+    existing_ids = {
+        match.upper()
+        for match in ISSUE_PATTERN.findall(text)
+    }
+
+    # Restore issue IDs that appeared only inside removed URLs.
+    # Avoid appending duplicates.
+    missing_ids = list(
+        dict.fromkeys(
+            issue_id.upper()
+            for issue_id in issue_ids
+            if issue_id.upper() not in existing_ids
+        )
+    )
+
+    if missing_ids:
+
+        text = " ".join(
+            part
+            for part in [text, *missing_ids]
+            if part
+        )
+
+    return text.strip()
+
+
+# ==================================================
+# 6. UNIT TESTS
+# ==================================================
+
+def run_tests():
+    """
+    Validate the preprocessing rules using representative test cases.
+
+    Tests cover:
+        - URL and issue-ID handling.
+        - Metadata removal.
+        - Email removal.
+        - Preservation of technical symbols.
+        - Preservation of negation.
+        - Markdown list and checkbox cleanup.
+        - Markdown heading cleanup.
+        - Markdown link cleanup.
+        - Empty PR-template section removal.
+        - Fenced code/log removal.
+        - Inline source-expression removal.
+        - PR-template prompt removal.
+        - Squashed commit-history removal.
+        - Un-fenced stack-trace, diff, and source-code removal.
+
+    Raises:
+        AssertionError if any test produces an unexpected result.
+    """
+
+    test_messages = [
+
+        # Test 1: Remove a Jira URL and preserve its issue identifier.
+        (
+            "Fix bug in parser. "
+            "https://issues.apache.org/jira/browse/GROOVY-41",
+            "Fix bug in parser. GROOVY-41",
+        ),
+
+        # Test 2: Remove git-svn-id metadata.
+        (
+            "Fixing some debug stuff.\n\n"
+            "git-svn-id: http://svn.codehaus.org/groovy/trunk@50 abc123",
+            "Fixing some debug stuff.",
+        ),
+
+        # Test 3: Remove Signed-off-by metadata and its email address.
+        (
+            "Fix null handling.\n\n"
+            "Signed-off-by: Developer <dev@example.com>",
+            "Fix null handling.",
+        ),
+
+        # Test 4: Preserve meaningful technical operators and issue IDs.
+        (
+            "Backend borks on && binary op.\n\n"
+            "See GROOVY-41 for details.",
+            "Backend borks on && binary op.\nSee GROOVY-41 for details.",
+        ),
+
+        # Test 5: Preserve an issue ID when the entire message is a URL.
+        (
+            "https://issues.apache.org/jira/browse/AMQ-4909",
+            "AMQ-4909",
+        ),
+
+        # Test 6: Preserve negation and sentence punctuation.
+        (
+            "Do not remove this functionality!",
+            "Do not remove this functionality!",
+        ),
+
+        # Test 7: Remove a leading Markdown list marker.
+        (
+            "- improve kahadb archive logs. This closes #50 AMQ-5438",
+            "improve kahadb archive logs. This closes #50 AMQ-5438",
+        ),
+
+        # Test 8: Remove Markdown heading markers but retain heading text.
+        (
+            "### What is this PR for?\n"
+            "Add support for Point and Date types.",
+            "Add support for Point and Date types.",
+        ),
+
+        # Test 9: Remove checkbox and list formatting.
+        (
+            "* [x] Added new data types to test\n"
+            "* [ ] Update documentation",
+            "Added new data types to test\n"
+            "Update documentation",
+        ),
+
+        # Test 10: Preserve visible text from a Markdown link.
+        (
+            "See [ZEPPELIN-3882](https://example.com/ZEPPELIN-3882)",
+            "See ZEPPELIN-3882",
+        ),
+
+        # Test 11: Remove an empty PR-template section.
+        (
+            "### Screenshots (if appropriate)\n\n"
+            "### What is this PR for?\n"
+            "Fix the parser.",
+            "Fix the parser.",
+        ),
+
+        # Test 12: Remove inline-code formatting but preserve code content.
+        (
+            "Use `&&` instead of `and`.",
+            "Use && instead of and.",
+        ),
+
+        # Test 13: Preserve multiple issue identifiers.
+        (
+            "Fix AMQ-123 and AMQ-456.",
+            "Fix AMQ-123 and AMQ-456.",
+        ),
+
+        # Test 14: Remove a fenced source-code block but preserve explanation.
+        (
+            "Avoid boxing primitive values.\n```java\nint x = 1;\n```\nThis improves runtime.",
+            "Avoid boxing primitive values.\nThis improves runtime.",
+        ),
+
+        # Test 15: Remove fenced compiler output.
+        (
+            "The build failed in CI.\n```text\n[ERROR] compilation failed\n```\nFixed the dependency.",
+            "The build failed in CI.\nFixed the dependency.",
+        ),
+
+        # Test 16: Remove an inline source expression but preserve surrounding prose.
+        (
+            "Call `calculateResult(value)` to compute the result.",
+            "Call to compute the result.",
+        ),
+
+        # Test 17: Remove a standard PR prompt while preserving its answer.
+        (
+            "## What changes were proposed in this pull request?\nFix primitive array handling.",
+            "Fix primitive array handling.",
+        ),
+
+        # Test 18: Remove appended squashed commit history.
+        (
+            "Improve shuffle performance.\nCloses #123 from user/branch and squashes the following commits:\n- first change\n- second change",
+            "Improve shuffle performance.",
+        ),
+
+        # Test 19: Remove an un-fenced stack trace.
+        (
+            "The test exposed a failure.\nat org.example.Test.run(Test.java:10)\nCaused by: java.lang.IllegalStateException",
+            "The test exposed a failure.",
+        ),
+
+        # Test 20: Remove an appended un-fenced diff.
+        (
+            "Fix the parser.\ndiff --git a/src/Parser.java b/src/Parser.java\nindex abcdef123456..123456abcdef 100644\n--- a/src/Parser.java\n+++ b/src/Parser.java\n@@ -1 +1 @@\n-oldValue();\n+newValue();",
+            "Fix the parser.",
+        ),
+
+        # Test 21: Remove a consecutive un-fenced source-code listing.
+        (
+            "The method now handles null values.\npublic void parse() {\n    return null;\n}",
+            "The method now handles null values.",
+        ),
+    ]
+
+    print("\nRUNNING PREPROCESSING TESTS")
+    print("=" * 65)
+
+    passed = 0
+
+    for index, (original, expected) in enumerate(
+        test_messages,
+        start=1,
+    ):
+
+        actual = clean_commit_message(original)
+
+        success = actual == expected
+
+        if success:
+            passed += 1
+
+        print(
+            f"\nTest {index}: "
+            f"{'PASSED' if success else 'FAILED'}"
+        )
+
+        print(f"Expected: {repr(expected)}")
+        print(f"Actual:   {repr(actual)}")
+
+    print("\n" + "=" * 65)
+
+    print(
+        f"Tests passed: {passed}/{len(test_messages)}"
+    )
+
+    if passed != len(test_messages):
+        raise AssertionError(
+            "Some preprocessing tests failed."
+        )
+
+    print("All preprocessing tests passed.")
+
+    run_schema_regression_test()
+
+
+def run_schema_regression_test():
+    """Verify the final cleaned-message schema without reading or writing data."""
+
+    input_df = pd.DataFrame(
+        {
+            "commit_id": ["a", "b"],
+            PROJECT_COLUMN: ["apache/test", "apache/test"],
+            MESSAGE_COLUMN: [
+                "Fix AMQ-123 https://issues.apache.org/jira/browse/AMQ-123",
+                "Do not remove this functionality!",
+            ],
+            "unrelated_column": [10, 20],
+            "commit_message_clean_v2": ["stale value", "stale value"],
+            "commit_message_clean_v3": ["stale value", "stale value"],
+        }
+    )
+
+    processed_df = preprocess_dataframe(input_df)
+
+    cleaned_columns = [
+        column
+        for column in processed_df.columns
+        if column.startswith("commit_message_clean")
+    ]
+    assert cleaned_columns == [CLEAN_COLUMN]
+    assert "commit_message_clean_v2" not in processed_df.columns
+    assert "commit_message_clean_v3" not in processed_df.columns
+    assert processed_df[MESSAGE_COLUMN].equals(input_df[MESSAGE_COLUMN])
+    assert processed_df["unrelated_column"].equals(input_df["unrelated_column"])
+
+    expected_clean = input_df[MESSAGE_COLUMN].apply(clean_commit_message)
+    assert processed_df[CLEAN_COLUMN].equals(expected_clean)
+
+    print("Schema regression test passed.")
+
+
+# ==================================================
+# 7. DATASET VALIDATION
+# ==================================================
+
+def validate_input_dataset(df: pd.DataFrame, source: Path):
+    """
+    Validate the input dataset before preprocessing.
+
+    Checks:
+        1. The commit-message column exists.
+        2. The project column exists.
+        3. Any existing cleaned-message columns can be safely removed and
+           recomputed from the original commit_message column.
+
+    Args:
+        df: Input dataset.
+        source: Dataset file path, used in error messages.
+
+    Raises:
+        ValueError if required input columns are missing.
+    """
+
+    required_columns = [
+        MESSAGE_COLUMN,
+        PROJECT_COLUMN,
+    ]
+
+    # Identify missing required columns.
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing required columns in {source}: {missing_columns}"
+        )
+
+    # Existing cleaned-message columns are handled in preprocess_dataframe.
+
+
+# ==================================================
+# 8. DATAFRAME PREPROCESSING
+# ==================================================
+
+def preprocess_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add the final cleaned commit-message column to a dataset.
+
+    The original dataset columns are retained except for obsolete
+    intermediate cleaned-message columns (for example, *_v2 or *_v3).
+    The final commit_message_clean column is generated directly from the
+    original commit_message column.
+
+    Args:
+        df: Input DataFrame.
+
+    Returns:
+        Copy of the input DataFrame with the cleaned message column.
+    """
+
+    # Work on a copy to avoid modifying the original DataFrame.
+    df = df.copy()
+
+    # Remove only intermediate cleaned-message columns. The source message
+    # and every unrelated dataset column remain unchanged.
+    intermediate_columns = [
+        column
+        for column in df.columns
+        if column.startswith(f"{CLEAN_COLUMN}_")
+    ]
+    if intermediate_columns:
+        df = df.drop(columns=intermediate_columns)
+
+    # Apply the same cleaning function to every commit message.
+    df[CLEAN_COLUMN] = df[MESSAGE_COLUMN].apply(
+        clean_commit_message
+    )
+
+    return df
+
+
+# ==================================================
+# 9. SUMMARY REPORT
+# ==================================================
+
+def print_summary(df: pd.DataFrame, dataset_name: str):
+    """
+    Print a preprocessing summary and message-length distribution.
+
+    The report includes:
+        - Dataset size and project count.
+        - Missing and empty original messages.
+        - Empty cleaned messages.
+        - Number of URLs and email addresses detected.
+        - Original and cleaned word counts.
+        - Average message lengths.
+        - Cleaned-message length percentiles.
+
+    Word counts are calculated using whitespace-separated tokens.
+    They are descriptive statistics, not model tokenizer lengths.
+
+    Args:
+        df: Processed dataset.
+        dataset_name: Descriptive name of the dataset.
+    """
+
+    original = (
+        df[MESSAGE_COLUMN]
+        .fillna("")
+        .astype(str)
+    )
+
+    cleaned = (
+        df[CLEAN_COLUMN]
+        .fillna("")
+        .astype(str)
+    )
+
+    # Calculate whitespace-separated word counts.
+    original_word_counts = original.str.split().str.len()
+    cleaned_word_counts = cleaned.str.split().str.len()
+
+    # Collect summary statistics.
+    summary = {
+        "Rows": len(df),
+
+        "Projects": df[PROJECT_COLUMN].nunique(),
+
+        "Missing original messages": int(
+            df[MESSAGE_COLUMN].isna().sum()
+        ),
+
+        "Empty original messages": int(
+            (original.str.strip() == "").sum()
+        ),
+
+        "Empty cleaned messages": int(
+            (cleaned.str.strip() == "").sum()
+        ),
+
+        "URLs found": int(
+            original.str.count(URL_PATTERN).sum()
+        ),
+
+        "Emails found": int(
+            original.str.count(EMAIL_PATTERN).sum()
+        ),
+
+        "Original total words": int(
+            original_word_counts.sum()
+        ),
+
+        "Cleaned total words": int(
+            cleaned_word_counts.sum()
+        ),
+
+        "Average original words": round(
+            original_word_counts.mean(), 2
+        ),
+
+        "Average cleaned words": round(
+            cleaned_word_counts.mean(), 2
+        ),
+    }
+
+    print(f"\n{dataset_name} SUMMARY")
+    print("=" * 65)
+
+    for key, value in summary.items():
+        print(f"{key}: {value}")
+
+    print("=" * 65)
+
+    # Display the cleaned-message length distribution.
+    print("\nCLEANED MESSAGE LENGTH DISTRIBUTION")
+
+    print(
+        cleaned_word_counts.describe(
+            percentiles=[0.50, 0.75, 0.90, 0.95, 0.99]
+        ).round(2).to_string()
+    )
+
+
+# ==================================================
+# 10. FULL DATASET PROCESSING
+# ==================================================
+
+def preprocess_full_dataset():
+    """
+    Load and preprocess the complete ApacheJIT dataset.
+
+    Input:
+        outputs/apachejit_enriched_v2.parquet
+
+    Outputs:
+        outputs/apachejit_commit_messages_preprocessed.parquet
+        outputs/apachejit_commit_messages_preprocessed.csv
+
+    The original dataset is not modified.
+    """
+
+    # Verify that the input dataset exists.
+    if not FULL_INPUT_PATH.exists():
+        raise FileNotFoundError(
+            f"Full input dataset not found: {FULL_INPUT_PATH}"
+        )
+
+    print("\nLOADING FULL DATASET")
+
+    # Load the enriched dataset.
+    df = pd.read_parquet(FULL_INPUT_PATH)
+
+    print(f"Original shape: {df.shape}")
+
+    # Validate the dataset structure.
+    validate_input_dataset(df, FULL_INPUT_PATH)
+
+    # Apply final commit-message cleaning.
+    processed_df = preprocess_dataframe(df)
+
+    # Ensure the output directory exists before saving the full dataset.
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # Save the processed dataset in Parquet format.
+    processed_df.to_parquet(
+        FULL_PARQUET_OUTPUT,
+        index=False,
+    )
+
+    # Save a CSV copy for inspection and compatibility.
+    processed_df.to_csv(
+        FULL_CSV_OUTPUT,
+        index=False,
+        encoding="utf-8",
+    )
+
+    # Display preprocessing statistics.
+    print_summary(
+        processed_df,
+        "FULL DATASET",
+    )
+
+    print("\nFull dataset outputs:")
+    print(f"Parquet: {FULL_PARQUET_OUTPUT}")
+    print(f"CSV:     {FULL_CSV_OUTPUT}")
+
+
+# ==================================================
+# 11. SAMPLE DATASET PROCESSING
+# ==================================================
+
+def preprocess_sample_dataset():
+    """
+    Load and preprocess the existing 150-row sample dataset.
+
+    Input:
+        outputs/samples/apachejit_enriched_v2_sample_150.csv
+
+    Output:
+        outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv
+
+    The sample must contain exactly:
+        - 150 rows.
+        - 15 projects.
+        - 10 commits per project.
+
+    The same cleaning function used for the full dataset is applied.
+    """
+
+    # Verify that the sample input exists.
+    if not SAMPLE_INPUT_PATH.exists():
+        raise FileNotFoundError(
+            f"Sample input dataset not found: {SAMPLE_INPUT_PATH}"
+        )
+
+    print("\nLOADING EXISTING SAMPLE DATASET")
+
+    # Load the sample dataset.
+    df = pd.read_csv(SAMPLE_INPUT_PATH)
+
+    print(f"Original shape: {df.shape}")
+
+    # Validate the dataset structure.
+    validate_input_dataset(df, SAMPLE_INPUT_PATH)
+
+    # Verify the expected sample size.
+    if len(df) != 150:
+        raise ValueError(
+            f"Expected 150 sample rows, found {len(df)}."
+        )
+
+    # Calculate the number of rows per project.
+    project_counts = df[PROJECT_COLUMN].value_counts()
+
+    print("\nSAMPLE PROJECT DISTRIBUTION")
+    print("=" * 65)
+    print(project_counts.to_string())
+    print("=" * 65)
+
+    # Verify that every project contributes exactly 10 commits.
+    invalid_projects = project_counts[
+        project_counts != 10
+    ]
+
+    if not invalid_projects.empty:
+        raise ValueError(
+            "Expected exactly 10 rows per project.\n"
+            f"Projects with incorrect counts:\n{invalid_projects}"
+        )
+
+    print(
+        f"Validated: {df[PROJECT_COLUMN].nunique()} projects, "
+        "10 rows per project."
+    )
+
+    # Apply the same preprocessing function used for the full dataset.
+    processed_df = preprocess_dataframe(df)
+
+    # Ensure that the sample output directory exists.
+    SAMPLES_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # Save the processed sample.
+    processed_df.to_csv(
+        SAMPLE_CSV_OUTPUT,
+        index=False,
+        encoding="utf-8",
+    )
+
+    # Display preprocessing statistics.
+    print_summary(
+        processed_df,
+        "SAMPLE DATASET",
+    )
+
+    print(f"\nSample CSV: {SAMPLE_CSV_OUTPUT}")
+
+
+# ==================================================
+# 12. MAIN EXECUTION
+# ==================================================
+
+if __name__ == "__main__":
+
+    # Define command-line arguments.
+    parser = argparse.ArgumentParser(
+        description="ApacheJIT final commit-message cleaning pipeline"
+    )
+
+    # Run only the unit tests without loading any datasets.
+    parser.add_argument(
+        "--test-only",
+        action="store_true",
+        help="Run unit tests without processing datasets",
+    )
+
+    # Process only the 150-row sample dataset.
+    parser.add_argument(
+        "--sample-only",
+        action="store_true",
+        help="Process only the 150-row sample",
+    )
+
+    args = parser.parse_args()
+
+    # Always run the tests before processing datasets.
+    run_tests()
+
+    # Execute the requested processing operation.
+    if args.test_only:
+
+        print("\nTests completed. Dataset processing skipped.")
+
+    elif args.sample_only:
+
+        preprocess_sample_dataset()
+
+    else:
+
+        preprocess_full_dataset()
+        preprocess_sample_dataset()
+
+        print("\nALL PREPROCESSING TASKS COMPLETED.")
