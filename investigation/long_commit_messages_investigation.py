@@ -2,8 +2,9 @@
 """
 Investigate long ApacheJIT commit messages.
 
-Input:
+Input (Parquet preferred, with CSV fallback):
     outputs/apachejit_commit_messages_preprocessed.parquet
+    outputs/apachejit_commit_messages_preprocessed.csv
 
 Outputs:
     outputs/investigation/baseline_long_messages.csv
@@ -37,6 +38,10 @@ INVESTIGATION_DIR = OUTPUT_DIR / "investigation"
 
 INPUT_PATH = (
     OUTPUT_DIR / "apachejit_commit_messages_preprocessed.parquet"
+)
+
+CSV_INPUT_PATH = (
+    OUTPUT_DIR / "apachejit_commit_messages_preprocessed.csv"
 )
 
 REPORT_PATH = (
@@ -166,10 +171,45 @@ def inspect_message(message):
 # 4. LOAD DATA
 # ==================================================
 
+def load_input_dataset():
+    """Load Parquet when available, falling back to the paired CSV artifact."""
+
+    if not INPUT_PATH.exists():
+        if not CSV_INPUT_PATH.exists():
+            raise FileNotFoundError(
+                "Could not find the preprocessed dataset. Expected one of:\n"
+                f"  {INPUT_PATH}\n  {CSV_INPUT_PATH}"
+            )
+
+        print(f"Parquet input not found; loading CSV: {CSV_INPUT_PATH}")
+        return pd.read_csv(CSV_INPUT_PATH, low_memory=False), CSV_INPUT_PATH
+
+    try:
+        return pd.read_parquet(INPUT_PATH), INPUT_PATH
+    except Exception as parquet_error:
+        if not CSV_INPUT_PATH.exists():
+            raise RuntimeError(
+                f"Could not read Parquet input: {INPUT_PATH}. No paired CSV "
+                f"fallback exists at {CSV_INPUT_PATH}."
+            ) from parquet_error
+
+        print(
+            f"Warning: could not read Parquet input ({parquet_error}). "
+            f"Falling back to CSV: {CSV_INPUT_PATH}"
+        )
+        try:
+            return pd.read_csv(CSV_INPUT_PATH, low_memory=False), CSV_INPUT_PATH
+        except Exception as csv_error:
+            raise RuntimeError(
+                f"Could not read either input dataset. Parquet: {INPUT_PATH}; "
+                f"CSV: {CSV_INPUT_PATH}"
+            ) from csv_error
+
 print("Loading dataset...")
 
 INVESTIGATION_DIR.mkdir(parents=True, exist_ok=True)
-df = pd.read_parquet(INPUT_PATH)
+df, source_path = load_input_dataset()
+print(f"Loaded input: {source_path}")
 
 # Recompute cleaned messages through the production pipeline rather than
 # trusting a possibly stale cleaned column in the input artifact.

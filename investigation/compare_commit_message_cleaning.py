@@ -64,7 +64,32 @@ def load_dataset(input_path: Path | None) -> tuple[pd.DataFrame, Path]:
 
     suffix = path.suffix.lower()
     if suffix == ".parquet":
-        df = pd.read_parquet(path)
+        try:
+            df = pd.read_parquet(path)
+        except Exception as parquet_error:
+            # The checked-in Parquet artifact can be unreadable with some
+            # PyArrow versions (for example, ``Repetition level histogram
+            # size mismatch``). Use the paired CSV artifact without changing
+            # either dataset.
+            csv_path = path.with_suffix(".csv")
+            if not csv_path.exists():
+                raise RuntimeError(
+                    f"Could not read Parquet input: {path}. No paired CSV "
+                    f"fallback exists at {csv_path}."
+                ) from parquet_error
+
+            print(
+                f"Warning: could not read Parquet input ({parquet_error}). "
+                f"Falling back to CSV: {csv_path}"
+            )
+            try:
+                df = pd.read_csv(csv_path, low_memory=False)
+            except Exception as csv_error:
+                raise RuntimeError(
+                    f"Could not read either input dataset. Parquet: {path}; "
+                    f"CSV: {csv_path}"
+                ) from csv_error
+            return df, csv_path
     elif suffix == ".csv":
         df = pd.read_csv(path, low_memory=False)
     else:
