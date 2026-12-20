@@ -11,16 +11,27 @@ Outputs:
 """
 
 import re
+import sys
 from pathlib import Path
 
 import pandas as pd
-
 
 # ==================================================
 # 1. CONFIGURATION
 # ==================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT.parent) not in sys.path:
+    # The flat repository is executed directly from its root, so Python does
+    # not otherwise expose the parent needed for the project package import.
+    sys.path.insert(0, str(PROJECT_ROOT.parent))
+
+from apachejit_enrichment.experiment.preprocess_commit_messages import (
+    CLEAN_COLUMN,
+    preprocess_dataframe,
+)
+
+
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
 INVESTIGATION_DIR = OUTPUT_DIR / "investigation"
 
@@ -35,8 +46,6 @@ REPORT_PATH = (
 SAMPLES_PATH = (
     INVESTIGATION_DIR / "baseline_long_messages.txt"
 )
-
-MESSAGE_COLUMN = "commit_message_clean"
 
 TOP_N = 30
 
@@ -162,11 +171,15 @@ print("Loading dataset...")
 INVESTIGATION_DIR.mkdir(parents=True, exist_ok=True)
 df = pd.read_parquet(INPUT_PATH)
 
+# Recompute cleaned messages through the production pipeline rather than
+# trusting a possibly stale cleaned column in the input artifact.
+df = preprocess_dataframe(df)
+
 print("Dataset shape:", df.shape)
 
-if MESSAGE_COLUMN not in df.columns:
+if CLEAN_COLUMN not in df.columns:
     raise ValueError(
-        f"Missing column: {MESSAGE_COLUMN}"
+        f"Missing column: {CLEAN_COLUMN}"
     )
 
 
@@ -177,7 +190,7 @@ if MESSAGE_COLUMN not in df.columns:
 print("\nAnalyzing messages...")
 
 analysis = pd.DataFrame(
-    df[MESSAGE_COLUMN].fillna("").apply(inspect_message).tolist(),
+    df[CLEAN_COLUMN].fillna("").apply(inspect_message).tolist(),
     index=df.index,
 )
 
@@ -255,7 +268,7 @@ with open(
         start=1,
     ):
 
-        message = row[MESSAGE_COLUMN]
+        message = row[CLEAN_COLUMN]
 
         print("\n" + "=" * 75)
         print(f"RANK: {rank}")
