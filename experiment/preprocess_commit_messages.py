@@ -19,14 +19,13 @@ processed output before this column is generated from commit_message.
 Cleaning strategy:
     1. Normalize Unicode characters and line endings.
     2. Remove invisible control and formatting characters.
-    3. Extract issue IDs before removing URLs.
-    4. Remove recognized metadata trailers and URLs.
-    5. Remove fenced code blocks and identifiable inline code snippets.
-    6. Remove identifiable diffs, logs, stack traces, and configuration dumps.
-    7. Remove squashed commit-history sections and PR-template prompts.
-    8. Preserve developer-written explanations, test descriptions, and benchmark results.
-    9. Remove known placeholders and empty template sections.
-   10. Normalize whitespace and restore issue IDs from removed URLs.
+    3. Remove recognized metadata trailers, URLs, and issue identifiers.
+    4. Remove fenced code blocks and identifiable inline code snippets.
+    5. Remove identifiable diffs, logs, stack traces, and configuration dumps.
+    6. Remove squashed commit-history sections and PR-template prompts.
+    7. Preserve developer-written explanations, test descriptions, and benchmark results.
+    8. Remove known placeholders and empty template sections.
+    9. Normalize whitespace.
 
 The original commit_message column is preserved, and the final cleaned
 column is written using the stable output filenames above.
@@ -84,7 +83,7 @@ CLEAN_COLUMN = "commit_message_clean"
 # 2. REGULAR EXPRESSIONS
 # ==================================================
 
-# Match Apache Jira-style issue identifiers.
+# Match Apache Jira-style issue identifiers for final removal.
 # Examples:
 #   AMQ-4909
 #   GROOVY-41
@@ -242,7 +241,7 @@ def remove_placeholder_lines(text: str) -> str:
     Remove predefined PR-template placeholder instructions.
 
     Examples:
-        Put link here, and add [ISSUE-ID]
+        Put link here, and add the issue reference
         Add link here
         Describe changes here
 
@@ -325,20 +324,94 @@ AUTHOR_OR_REVIEW_METADATA_PATTERN = re.compile(
 
 
 def is_code_like_inline(value: str) -> bool:
-    """Identify inline source expressions while preserving plain identifiers."""
-    code_signals = (
-        "()", "{}", "[]", "=>", "->", "::", "==", "!=", "++", "--",
-        ";", "=", "/", "\\", "<", ">"
-    )
-    if any(signal in value for signal in code_signals):
+    """Identify inline content that is disposable or safely simplifiable.
+
+    Punctuation alone is not enough to classify inline content as disposable.
+    Method references, filenames, paths, configuration values, comparisons,
+    and other ambiguous technical expressions are preserved by default.
+    """
+    value = value.strip()
+
+    if not value:
+        return False
+
+    if _is_procedural_command(value):
         return True
-    if re.search(r"\b[\w$]+\s*\([^)]*\)", value):
+
+    if _is_implementation_statement(value):
         return True
-    if re.search(r"\.(?:java|scala|py|js|ts|xml|yml|yaml|json|conf|properties)\b", value, re.I):
+
+    assignment = _assignment_match(value)
+    if assignment:
+        # Dotted assignments are generally configuration settings. Preserve
+        # both their key and value rather than simplifying the expression.
+        if "." in assignment.group("name"):
+            return False
+
+        # Comparisons are meaningful technical context, not disposable code.
+        if re.search(r"(?:==|!=|<=|>=|(?<![=!<>])[<>])", assignment.group("value")):
+            return False
+
+        # Simple assignments can be reduced to their identifier; complex
+        # assignments are implementation detail unless they match a case
+        # handled above.
         return True
-    if "/" in value or "\\" in value:
-        return True
+
     return False
+
+
+def _assignment_match(value: str):
+    """Return a simple assignment match, excluding comparison operators."""
+    return re.match(
+        r"^(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)"
+        r"\s*=\s*(?P<value>.+)$",
+        value.strip(),
+    )
+
+
+def _is_procedural_command(value: str) -> bool:
+    """Identify commands that are normally instructions rather than context."""
+    lowered = value.strip().lower()
+
+    if re.match(r"^(?:cd|find|grep|rg|ls|pwd)\b", lowered):
+        return True
+
+    build_or_test = re.match(
+        r"^(?:\./dev/run-tests|mvn|gradle|\./gradlew|sbt|pytest|"
+        r"npm(?:\s+run)?|make)\b",
+        lowered,
+    )
+    if not build_or_test:
+        return False
+
+    # Keep commands with explicit options or defect/error language: they may
+    # themselves be the subject of the defect rather than mere instructions.
+    if re.search(
+        r"(?:^|\s)--?[\w-]+(?:\s|$)|broken|fail(?:s|ed)?|error|wrong|incorrect",
+        lowered,
+    ):
+        return False
+
+    return bool(
+        re.search(r"\b(?:test|tests|check|verify|build|compile|package)\b", lowered)
+        or lowered == "./dev/run-tests"
+    )
+
+
+def _is_implementation_statement(value: str) -> bool:
+    """Identify obvious source declarations and implementation statements."""
+    return bool(
+        re.match(
+            r"^(?:val|var|let|const)\s+[A-Za-z_$][\w$]*\s*=",
+            value,
+            re.IGNORECASE,
+        )
+        or re.match(
+            r"^(?:public|private|protected|static|final)\s+.*(?:[({;=])",
+            value,
+            re.IGNORECASE,
+        )
+    )
 
 
 def remove_fenced_code_blocks(text: str) -> str:
@@ -347,17 +420,17 @@ def remove_fenced_code_blocks(text: str) -> str:
     lines = text.split("\n")
     result = []
     inside_fence = False
-    fence_char = None
+    fence_token = None
     for line in lines:
         match = re.match(r"^[ \t]{0,3}(```+|~~~+)", line)
         if match:
             token = match.group(1)
             if not inside_fence:
                 inside_fence = True
-                fence_char = token[0]
-            elif token[0] == fence_char:
+                fence_token = token
+            elif token == fence_token:
                 inside_fence = False
-                fence_char = None
+                fence_token = None
             continue
         if not inside_fence:
             result.append(line)
@@ -365,10 +438,23 @@ def remove_fenced_code_blocks(text: str) -> str:
 
 
 def remove_inline_code_snippets(text: str) -> str:
-    """Remove inline code expressions, retaining ordinary backticked terms."""
+    """Remove disposable inline code and simplify trivial assignments."""
     def replace(match):
         content = match.group(1).strip()
-        return " " if is_code_like_inline(content) else content
+        if not is_code_like_inline(content):
+            return content
+
+        assignment = _assignment_match(content)
+        if assignment and "." not in assignment.group("name"):
+            if not re.search(
+                r"[()[\]{};]|\b(?:new|lambda)\b|[+*/%]",
+                assignment.group("value"),
+                re.IGNORECASE,
+            ):
+                return assignment.group("name")
+
+        return " "
+
     return INLINE_CODE_PATTERN.sub(replace, text)
 
 
@@ -490,7 +576,7 @@ def clean_markdown_line(line: str) -> str:
         - [x] Completed task         -> Completed task
         1. First item                -> First item
         > Quoted text                -> Quoted text
-        [ISSUE-123](https://...)     -> ISSUE-123
+        [visible text](https://...)  -> visible text
         **Important**                -> Important
         `someFunction()`             -> someFunction()
 
@@ -553,8 +639,7 @@ def clean_markdown_line(line: str) -> str:
     )
 
     # Convert Markdown links into their visible text.
-    # This must happen before standalone URL removal.
-    # Example: [ISSUE-123](https://example.com) -> ISSUE-123
+    # This must happen before standalone URL and issue-ID removal.
     line = re.sub(
         r"\[([^\]]+)\]\([^)]+\)",
         r"\1",
@@ -562,7 +647,6 @@ def clean_markdown_line(line: str) -> str:
     )
 
     # Remove reference-style link formatting.
-    # Example: [ISSUE-123][1] -> ISSUE-123
     line = re.sub(
         r"\[([^\]]+)\]\[[^\]]*\]",
         r"\1",
@@ -762,14 +846,12 @@ def clean_commit_message(value) -> str:
         2. Normalize Unicode characters.
         3. Normalize line endings.
         4. Remove invisible control and formatting characters.
-        5. Extract issue IDs before removing URLs.
-        6. Remove recognized metadata trailers.
-        7. Clean Markdown formatting and links.
-        8. Remove email addresses and remaining URLs.
-        9. Remove known placeholder instructions.
-       10. Remove recognized empty PR-template headings.
-       11. Normalize whitespace.
-       12. Restore issue IDs that appeared inside removed URLs.
+        5. Remove recognized metadata trailers.
+        6. Clean Markdown formatting and links.
+        7. Remove email addresses, empty email brackets, URLs, and issue IDs.
+        8. Remove known placeholder instructions.
+        9. Remove recognized empty PR-template headings.
+       10. Normalize whitespace.
 
     Fenced code blocks, identifiable inline code, diffs, logs, stack traces,
     configuration dumps, and appended squashed commit histories are removed.
@@ -805,10 +887,6 @@ def clean_commit_message(value) -> str:
         or unicodedata.category(char) not in {"Cc", "Cf"}
     )
 
-    # Extract issue identifiers before removing URLs.
-    # This preserves identifiers embedded in Jira URLs.
-    issue_ids = ISSUE_PATTERN.findall(text)
-
     # Remove recognized metadata trailers.
     text = remove_metadata_lines(text)
 
@@ -833,6 +911,24 @@ def clean_commit_message(value) -> str:
 
     # Remove remaining standalone URLs.
     text = URL_PATTERN.sub(" ", text)
+
+    # Remove empty angle brackets left by an email address or URL, without
+    # touching generic types or other meaningful angle-bracket expressions.
+    text = re.sub(r"<\s*>", " ", text)
+
+    # Remove brackets that contain only an issue identifier along with the ID.
+    # This prevents an empty Markdown-looking artifact such as ``[ ]``.
+    text = re.sub(
+        r"\[\s*[A-Z][A-Z0-9]+-\d+\s*\]",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # Issue identifiers are not part of the final cleaned message, whether
+    # they appeared as plain text, Markdown link text, URLs, or technical text.
+    text = ISSUE_PATTERN.sub(" ", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
 
     # Remove standard PR-template questions but keep developer-written answers.
     text = remove_pr_template_prompts(text)
@@ -860,30 +956,6 @@ def clean_commit_message(value) -> str:
 
     text = "\n".join(normalized_lines)
 
-    # Identify issue IDs that remain after cleaning.
-    existing_ids = {
-        match.upper()
-        for match in ISSUE_PATTERN.findall(text)
-    }
-
-    # Restore issue IDs that appeared only inside removed URLs.
-    # Avoid appending duplicates.
-    missing_ids = list(
-        dict.fromkeys(
-            issue_id.upper()
-            for issue_id in issue_ids
-            if issue_id.upper() not in existing_ids
-        )
-    )
-
-    if missing_ids:
-
-        text = " ".join(
-            part
-            for part in [text, *missing_ids]
-            if part
-        )
-
     return text.strip()
 
 
@@ -896,9 +968,10 @@ def run_tests():
     Validate the preprocessing rules using representative test cases.
 
     Tests cover:
-        - URL and issue-ID handling.
+        - URL and issue-ID removal.
         - Metadata removal.
         - Email removal.
+        - Empty email-bracket cleanup.
         - Preservation of technical symbols.
         - Preservation of negation.
         - Markdown list and checkbox cleanup.
@@ -906,7 +979,8 @@ def run_tests():
         - Markdown link cleanup.
         - Empty PR-template section removal.
         - Fenced code/log removal.
-        - Inline source-expression removal.
+        - Inline-code preservation, simplification, and removal.
+        - Fenced-code matching and mismatched-fence handling.
         - PR-template prompt removal.
         - Squashed commit-history removal.
         - Un-fenced stack-trace, diff, and source-code removal.
@@ -917,11 +991,11 @@ def run_tests():
 
     test_messages = [
 
-        # Test 1: Remove a Jira URL and preserve its issue identifier.
+        # Test 1: Remove a Jira URL and its issue identifier.
         (
             "Fix bug in parser. "
             "https://issues.apache.org/jira/browse/GROOVY-41",
-            "Fix bug in parser. GROOVY-41",
+            "Fix bug in parser.",
         ),
 
         # Test 2: Remove git-svn-id metadata.
@@ -938,17 +1012,17 @@ def run_tests():
             "Fix null handling.",
         ),
 
-        # Test 4: Preserve meaningful technical operators and issue IDs.
+        # Test 4: Preserve meaningful technical operators and remove issue IDs.
         (
             "Backend borks on && binary op.\n\n"
             "See GROOVY-41 for details.",
-            "Backend borks on && binary op.\nSee GROOVY-41 for details.",
+            "Backend borks on && binary op.\nSee for details.",
         ),
 
-        # Test 5: Preserve an issue ID when the entire message is a URL.
+        # Test 5: Remove a standalone issue URL completely.
         (
             "https://issues.apache.org/jira/browse/AMQ-4909",
-            "AMQ-4909",
+            "",
         ),
 
         # Test 6: Preserve negation and sentence punctuation.
@@ -960,7 +1034,7 @@ def run_tests():
         # Test 7: Remove a leading Markdown list marker.
         (
             "- improve kahadb archive logs. This closes #50 AMQ-5438",
-            "improve kahadb archive logs. This closes #50 AMQ-5438",
+            "improve kahadb archive logs. This closes #50",
         ),
 
         # Test 8: Remove Markdown heading markers but retain heading text.
@@ -978,10 +1052,10 @@ def run_tests():
             "Update documentation",
         ),
 
-        # Test 10: Preserve visible text from a Markdown link.
+        # Test 10: Remove issue identifiers from Markdown link text.
         (
             "See [ZEPPELIN-3882](https://example.com/ZEPPELIN-3882)",
-            "See ZEPPELIN-3882",
+            "See",
         ),
 
         # Test 11: Remove an empty PR-template section.
@@ -992,16 +1066,16 @@ def run_tests():
             "Fix the parser.",
         ),
 
-        # Test 12: Remove inline-code formatting but preserve code content.
+        # Test 12: Remove inline-code formatting while preserving operators.
         (
             "Use `&&` instead of `and`.",
             "Use && instead of and.",
         ),
 
-        # Test 13: Preserve multiple issue identifiers.
+        # Test 13: Remove multiple issue identifiers.
         (
             "Fix AMQ-123 and AMQ-456.",
-            "Fix AMQ-123 and AMQ-456.",
+            "Fix and.",
         ),
 
         # Test 14: Remove a fenced source-code block but preserve explanation.
@@ -1016,10 +1090,10 @@ def run_tests():
             "The build failed in CI.\nFixed the dependency.",
         ),
 
-        # Test 16: Remove an inline source expression but preserve surrounding prose.
+        # Test 16: Preserve an API reference and surrounding prose.
         (
-            "Call `calculateResult(value)` to compute the result.",
-            "Call to compute the result.",
+            "Call `poll()` to inspect the result.",
+            "Call poll() to inspect the result.",
         ),
 
         # Test 17: Remove a standard PR prompt while preserving its answer.
@@ -1050,6 +1124,84 @@ def run_tests():
         (
             "The method now handles null values.\npublic void parse() {\n    return null;\n}",
             "The method now handles null values.",
+        ),
+
+        # Test 22: Remove an issue identifier from a Markdown URL reference.
+        (
+            "Fix parser. See [SPARK-123](https://issues.apache.org/jira/browse/SPARK-123)",
+            "Fix parser. See",
+        ),
+
+        # Test 23: Remove brackets surrounding an issue identifier.
+        (
+            "[AMQ-123] Fix the parser.",
+            "Fix the parser.",
+        ),
+
+        # Test 24: Remove an email address and its empty angle brackets.
+        (
+            "Chris Egerton <email@example.com>",
+            "Chris Egerton",
+        ),
+
+        # Test 25: Remove whitespace-only email brackets.
+        (
+            "Chris Egerton <  email@example.com  >",
+            "Chris Egerton",
+        ),
+
+        # Test 26: Preserve API, type, and filename context.
+        (
+            "Use `getAggregationBuffer()` with `Supplier<T>` in `ALS.scala`.",
+            "Use getAggregationBuffer() with Supplier<T> in ALS.scala.",
+        ),
+
+        # Test 27: Preserve configuration values and comparisons.
+        (
+            "Keep `spark.sql.files.maxPartitionBytes=268435456` when `NaN > anything`.",
+            "Keep spark.sql.files.maxPartitionBytes=268435456 when NaN > anything.",
+        ),
+
+        # Test 28: Simplify a simple implementation assignment.
+        (
+            "The option is `auto_convert = True`.",
+            "The option is auto_convert.",
+        ),
+
+        # Test 29: Remove a procedural build/test command.
+        (
+            "Run `./dev/run-tests` after the change.",
+            "Run after the change.",
+        ),
+
+        # Test 30: Remove directory navigation instructions.
+        (
+            "Then run `cd zeppelin-jupyter/target`.",
+            "Then run.",
+        ),
+
+        # Test 31: Remove an obvious implementation assignment.
+        (
+            "The example uses `val a = z.checkbox(...)`.",
+            "The example uses.",
+        ),
+
+        # Test 32: Preserve an ambiguous command that may be the defect.
+        (
+            "The broken command is `tool --bad-option`.",
+            "The broken command is tool --bad-option.",
+        ),
+
+        # Test 33: Preserve a valid matching fence.
+        (
+            "Before\n```\nimplementation\n```\nAfter",
+            "Before\nAfter",
+        ),
+
+        # Test 34: Do not close a fence with a different-length delimiter.
+        (
+            "Before\n```\nimplementation\n````\nAfter",
+            "Before",
         ),
     ]
 
