@@ -834,6 +834,62 @@ def remove_empty_template_headings(text: str) -> str:
 # 5. COMMIT MESSAGE CLEANING
 # ==================================================
 
+LEADING_ISSUE_ID_PATTERN = re.compile(
+    r"(?:\[[A-Z][A-Z0-9]+-\d+\]|[A-Z][A-Z0-9]+-\d+)",
+    re.IGNORECASE,
+)
+
+
+def remove_leading_issue_id_separator(text: str) -> str:
+    """Remove a delimiter immediately following one or more leading issue IDs.
+
+    Multiple leading issue IDs are supported, for example:
+        KAFKA-2663 KAFKA-2664; Add quota-delay handling
+        -> KAFKA-2663 KAFKA-2664 Add quota-delay handling
+
+    A punctuation mark separated from the issue ID by whitespace is removed
+    only when it is a standalone separator. This preserves technical tokens
+    such as ".Net", ".META.", and "./zkCli.sh".
+    """
+    leading_ids = re.match(
+        rf"^\s*{LEADING_ISSUE_ID_PATTERN.pattern}"
+        rf"(?:\s+{LEADING_ISSUE_ID_PATTERN.pattern})*",
+        text,
+        re.IGNORECASE,
+    )
+
+    if not leading_ids:
+        return text
+
+    prefix_end = leading_ids.end()
+    remainder = text[prefix_end:]
+
+    # A punctuation mark directly attached to the final issue ID is a
+    # delimiter. Remove it even when the following text has no whitespace.
+    if remainder.startswith((".", ";", ":")):
+        # An ellipsis is meaningful punctuation, not a removable separator.
+        if remainder.startswith("...") or remainder.startswith("…"):
+            return text
+        remainder = re.sub(r"^[.;:]+", "", remainder, count=1)
+        # Removing an attached delimiter must not join the issue ID to the
+        # first character of the actual message.
+        if remainder and not remainder[0].isspace():
+            remainder = " " + remainder
+        return text[:prefix_end] + remainder
+
+    # When separated by whitespace, remove punctuation only if it is itself
+    # standalone. Do not remove the dot in ".Net", ".META.", or "./tool".
+    # Preserve an ellipsis even when it follows the issue IDs after whitespace.
+    if not re.match(r"^\s+(?:\.\.\.|…)", remainder):
+        remainder = re.sub(
+            r"^\s+[.;:]+(?=\s|$)\s*",
+            " ",
+            remainder,
+            count=1,
+        )
+    return text[:prefix_end] + remainder
+
+
 def clean_commit_message(value) -> str:
     """
     Produce a conservative, normalized commit-message representation.
@@ -916,6 +972,11 @@ def clean_commit_message(value) -> str:
     # touching generic types or other meaningful angle-bracket expressions.
     text = re.sub(r"<\s*>", " ", text)
 
+    # Remove only a separator belonging to a leading issue-ID prefix.
+    # The helper supports repeated leading issue IDs and preserves technical
+    # punctuation such as ".Net", ".META.", and "./zkCli.sh".
+    text = remove_leading_issue_id_separator(text)
+
     # Remove brackets that contain only an issue identifier along with the ID.
     # This prevents an empty Markdown-looking artifact such as ``[ ]``.
     text = re.sub(
@@ -928,6 +989,7 @@ def clean_commit_message(value) -> str:
     # Issue identifiers are not part of the final cleaned message, whether
     # they appeared as plain text, Markdown link text, URLs, or technical text.
     text = ISSUE_PATTERN.sub(" ", text)
+
     text = re.sub(r"\s+([,.;:!?])", r"\1", text)
 
     # Remove standard PR-template questions but keep developer-written answers.
@@ -969,6 +1031,7 @@ def run_tests():
 
     Tests cover:
         - URL and issue-ID removal.
+        - Leading separator cleanup after single or repeated issue IDs.
         - Metadata removal.
         - Email removal.
         - Empty email-bracket cleanup.
@@ -1138,6 +1201,106 @@ def run_tests():
             "Fix the parser.",
         ),
 
+        # Test 28: Remove a period exposed after a leading issue identifier.
+        (
+            "HDFS-490. Eliminate the deprecated warnings.",
+            "Eliminate the deprecated warnings.",
+        ),
+
+        # Test 29: Remove a semicolon exposed after a leading issue identifier.
+        (
+            "AMQ-123; Garbage collect expired messages.",
+            "Garbage collect expired messages.",
+        ),
+
+        # Test 30: Remove a colon exposed after a leading issue identifier.
+        (
+            "GROOVY-41: patch applied",
+            "patch applied",
+        ),
+
+        # Test 32: Preserve the leading dot in the .Net technology name.
+        (
+            "IGNITE-1768 .Net: Review portable configuration.",
+            ".Net: Review portable configuration.",
+        ),
+
+        # Test 33: Preserve the ./ prefix in a relative script path.
+        (
+            "ZOOKEEPER-1220. ./zkCli.sh 'create' command",
+            "./zkCli.sh 'create' command",
+        ),
+
+        # Test 39: Remove an issue-ID separator attached directly to the ID.
+        (
+            "HDFS-1638.DataNode should recover the block.",
+            "DataNode should recover the block.",
+        ),
+
+        # Test 40: Remove an attached colon before text with no intervening space.
+        (
+            "CAMEL-1614:Fixed bug in the route.",
+            "Fixed bug in the route.",
+        ),
+
+        # Test 41: Preserve a technology name whose leading dot follows whitespace.
+        (
+            "IGNITE-1768 .Net: Review portable configuration.",
+            ".Net: Review portable configuration.",
+        ),
+
+        # Test 42: Preserve a configuration-directory token beginning with a dot.
+        (
+            "HBASE-1334 .META. directory handling.",
+            ".META. directory handling.",
+        ),
+
+        # Test 43: Remove the issue separator but preserve the relative path prefix.
+        (
+            "ZOOKEEPER-1220. ./zkCli.sh 'create' command",
+            "./zkCli.sh 'create' command",
+        ),
+
+        # Preserve an ellipsis after a leading issue ID; it is punctuation, not a separator.
+        (
+            "CAMEL-469 ... and one more.",
+            "... and one more.",
+        ),
+        (
+            "HBASE-2935 ... missing file",
+            "... missing file",
+        ),
+
+        # Test 40: Remove a separator after repeated leading issue IDs.
+        (
+            "GROOVY-4213 GROOVY-4213: add a logger transform",
+            "add a logger transform",
+        ),
+
+        # Test 41: Remove a semicolon after repeated leading Kafka issue IDs.
+        (
+            "KAFKA-2663 KAFKA-2664; Add quota-delay handling",
+            "Add quota-delay handling",
+        ),
+
+        # Test 42: Remove a semicolon after another repeated Kafka issue-ID pair.
+        (
+            "KAFKA-2456 KAFKA-2472; SSL clean-ups",
+            "SSL clean-ups",
+        ),
+
+        # Test 43: Remove a semicolon after repeated security-config issue IDs.
+        (
+            "KAFKA-3051 KAFKA-3048; Security config validation",
+            "Security config validation",
+        ),
+
+        # Test 31: Preserve punctuation elsewhere after issue-ID removal.
+        (
+            "Fix AMQ-123. Preserve this; punctuation: exactly!",
+            "Fix. Preserve this; punctuation: exactly!",
+        ),
+
         # Test 24: Remove an email address and its empty angle brackets.
         (
             "Chris Egerton <email@example.com>",
@@ -1162,43 +1325,43 @@ def run_tests():
             "Keep spark.sql.files.maxPartitionBytes=268435456 when NaN > anything.",
         ),
 
-        # Test 28: Simplify a simple implementation assignment.
+        # Test 32: Simplify a simple implementation assignment.
         (
             "The option is `auto_convert = True`.",
             "The option is auto_convert.",
         ),
 
-        # Test 29: Remove a procedural build/test command.
+        # Test 33: Remove a procedural build/test command.
         (
             "Run `./dev/run-tests` after the change.",
             "Run after the change.",
         ),
 
-        # Test 30: Remove directory navigation instructions.
+        # Test 34: Remove directory navigation instructions.
         (
             "Then run `cd zeppelin-jupyter/target`.",
             "Then run.",
         ),
 
-        # Test 31: Remove an obvious implementation assignment.
+        # Test 35: Remove an obvious implementation assignment.
         (
             "The example uses `val a = z.checkbox(...)`.",
             "The example uses.",
         ),
 
-        # Test 32: Preserve an ambiguous command that may be the defect.
+        # Test 36: Preserve an ambiguous command that may be the defect.
         (
             "The broken command is `tool --bad-option`.",
             "The broken command is tool --bad-option.",
         ),
 
-        # Test 33: Preserve a valid matching fence.
+        # Test 37: Preserve a valid matching fence.
         (
             "Before\n```\nimplementation\n```\nAfter",
             "Before\nAfter",
         ),
 
-        # Test 34: Do not close a fence with a different-length delimiter.
+        # Test 38: Do not close a fence with a different-length delimiter.
         (
             "Before\n```\nimplementation\n````\nAfter",
             "Before",
