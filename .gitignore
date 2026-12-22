@@ -6,16 +6,13 @@ git_repos/
 outputs/*
 
 # Generated outputs: ignore by default
-!outputs/
 outputs/*
 
-# Allow commit-message encoding results
+# Track Phase 1 research artifacts
 !outputs/commit_message_encoding/
 outputs/commit_message_encoding/*
-
-# Allow Phase 1 research artifacts
 !outputs/commit_message_encoding/phase1/
-outputs/commit_message_encoding/phase1/*
+!outputs/commit_message_encoding/phase1/**
 
 # Python
 __pycache__/
