@@ -8,3 +8,8 @@ dependencies = [
     "pyarrow>=27.0.0",
     "sentence-transformers>=6.3.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
