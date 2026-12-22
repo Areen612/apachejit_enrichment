@@ -1,8 +1,15 @@
+
 # Local Git repositories
 git_repos/
 
-# Generated extraction outputs
-outputs/
+# Generated outputs: ignore by default
+outputs/*
+
+# Keep selected research outputs under version control
+!outputs/commit_message_encoding/
+outputs/commit_message_encoding/*
+!outputs/commit_message_encoding/phase1/
+outputs/commit_message_encoding/phase1/*
 
 # Python
 __pycache__/
