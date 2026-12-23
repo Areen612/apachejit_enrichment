@@ -19,7 +19,7 @@ processed output before this column is generated from commit_message.
 Cleaning strategy:
     1. Normalize Unicode characters and line endings.
     2. Remove invisible control and formatting characters.
-    3. Remove recognized metadata trailers, URLs, and issue identifiers.
+    3. Remove recognized metadata trailers and issue identifiers; replace URLs with [URL].
     4. Remove fenced code blocks and identifiable inline code snippets.
     5. Remove identifiable diffs, logs, stack traces, and configuration dumps.
     6. Remove squashed commit-history sections and PR-template prompts.
@@ -104,7 +104,7 @@ URL_PATTERN = re.compile(
         |
         www\.
     )
-    [^\s<>"']+
+    [^\s<>"')\]]+
     """,
     flags=re.IGNORECASE | re.VERBOSE,
 )
@@ -638,11 +638,25 @@ def clean_markdown_line(line: str) -> str:
         line,
     )
 
-    # Convert Markdown links into their visible text.
-    # This must happen before standalone URL and issue-ID removal.
+    # Preserve meaningful Markdown link text and represent the destination.
+    #
+    # [migration guide](https://example.com/migration)
+    #     -> migration guide [URL]
+    #
+    # [https://example.com](https://example.com)
+    #     -> [URL]
+    def replace_markdown_link(match):
+        visible_text = match.group(1).strip()
+
+        # If the visible label is itself a URL, avoid duplicating it.
+        if URL_PATTERN.fullmatch(visible_text):
+            return "[URL]"
+
+        return f"{visible_text} [URL]"
+
     line = re.sub(
-        r"\[([^\]]+)\]\([^)]+\)",
-        r"\1",
+        r"\[([^\]]+)\]\(([^)]+)\)",
+        replace_markdown_link,
         line,
     )
 
@@ -890,6 +904,82 @@ def remove_leading_issue_id_separator(text: str) -> str:
     return text[:prefix_end] + remainder
 
 
+def replace_urls_with_placeholder(text: str) -> str:
+    """
+    Replace URL occurrences with [URL] while preserving surrounding prose.
+
+    Parentheses containing only a URL are removed:
+        (https://example.com) -> [URL]
+
+    Parentheses containing meaningful text are preserved:
+        (available online at https://example.com)
+        -> (available online at [URL])
+
+    Trailing sentence punctuation remains outside the placeholder.
+    """
+
+    def replace_url(match):
+        url = match.group(0)
+        trailing_punctuation = ""
+
+        # Keep sentence punctuation outside the URL placeholder.
+        while url and url[-1] in ".,!?;:":
+            trailing_punctuation = url[-1] + trailing_punctuation
+            url = url[:-1]
+
+        return "[URL]" + trailing_punctuation
+
+    text = URL_PATTERN.sub(replace_url, text)
+
+    # Remove parentheses only when they contain nothing except [URL].
+    text = re.sub(r"\(\s*\[URL\]\s*\)", "[URL]", text)
+
+    return text
+
+
+EMPTY_URL_PARENS_PATTERN = re.compile(
+    r"\\(\\s*(\\[URL\\])\\s*\\)",
+    flags=re.IGNORECASE,
+)
+
+
+def remove_empty_url_parentheses(text: str) -> str:
+    """
+    Remove parentheses whose only remaining content is a URL placeholder.
+
+    Apply this after issue-ID removal because removing an issue identifier
+    can leave an otherwise empty pair of parentheses around [URL].
+    Repeating the substitution handles nested parentheses of any depth:
+        ([URL])       -> [URL]
+        (([URL]))     -> [URL]
+        ((([URL])))   -> [URL]
+
+    Parentheses containing meaningful text are preserved.
+    """
+    while EMPTY_URL_PARENS_PATTERN.search(text):
+        text = EMPTY_URL_PARENS_PATTERN.sub(r"\\1", text)
+
+    return text
+
+
+EMPTY_URL_PARENS_PATTERN = re.compile(
+    r"\(\s*(\[URL\])\s*\)",
+    flags=re.IGNORECASE,
+)
+
+
+def remove_empty_url_parentheses(text: str) -> str:
+    """
+    Remove parentheses whose only remaining content is a URL placeholder.
+
+    Run after issue-ID removal. Repeated substitution handles nested pairs
+    while preserving parentheses that contain meaningful text.
+    """
+    while EMPTY_URL_PARENS_PATTERN.search(text):
+        text = EMPTY_URL_PARENS_PATTERN.sub(r"\1", text)
+    return text
+
+
 def clean_commit_message(value) -> str:
     """
     Produce a conservative, normalized commit-message representation.
@@ -904,7 +994,7 @@ def clean_commit_message(value) -> str:
         4. Remove invisible control and formatting characters.
         5. Remove recognized metadata trailers.
         6. Clean Markdown formatting and links.
-        7. Remove email addresses, empty email brackets, URLs, and issue IDs.
+        7. Remove email addresses and issue IDs; replace URLs with [URL].
         8. Remove known placeholder instructions.
         9. Remove recognized empty PR-template headings.
        10. Normalize whitespace.
@@ -965,8 +1055,9 @@ def clean_commit_message(value) -> str:
     # Remove email addresses.
     text = EMAIL_PATTERN.sub(" ", text)
 
-    # Remove remaining standalone URLs.
-    text = URL_PATTERN.sub(" ", text)
+    # Replace remaining URLs with [URL], preserving surrounding prose.
+    # Parentheses are removed only when they contain the URL alone.
+    text = replace_urls_with_placeholder(text)
 
     # Remove empty angle brackets left by an email address or URL, without
     # touching generic types or other meaningful angle-bracket expressions.
@@ -1016,9 +1107,19 @@ def clean_commit_message(value) -> str:
         if line:
             normalized_lines.append(line)
 
-    text = "\n".join(normalized_lines)
+    text = "\n".join(normalized_lines).strip()
 
-    return text.strip()
+    # Issue-ID removal can leave empty parentheses around a URL placeholder.
+    # Apply this final normalization after URL and issue-ID processing.
+    text = remove_empty_url_parentheses(text)
+
+    # A URL placeholder carries no useful commit-message meaning by itself.
+    # Treat one or more URL placeholders (with only surrounding punctuation/
+    # whitespace) as an empty cleaned message.
+    if not re.sub(r"[\s\W_]+", "", re.sub(r"\[URL\]", "", text, flags=re.IGNORECASE)):
+        return ""
+
+    return text
 
 
 # ==================================================
@@ -1058,7 +1159,56 @@ def run_tests():
         (
             "Fix bug in parser. "
             "https://issues.apache.org/jira/browse/GROOVY-41",
-            "Fix bug in parser.",
+            "Fix bug in parser. [URL]",
+        ),
+
+        # URL policy: bare URL in prose.
+        (
+            "See https://example.com for details.",
+            "See [URL] for details.",
+        ),
+
+        # URL policy: URL surrounded by parentheses only.
+        (
+            "See (https://example.com) for details.",
+            "See [URL] for details.",
+        ),
+
+        # URL policy: URL inside meaningful parentheses.
+        (
+            "See the documentation (available online at https://example.com) "
+            "before proceeding.",
+            "See the documentation (available online at [URL]) before proceeding.",
+        ),
+
+        # URL policy: descriptive Markdown link text is preserved.
+        (
+            "See the [migration guide](https://example.com/migration) for details.",
+            "See the migration guide [URL] for details.",
+        ),
+
+        # URL policy: URL used as the visible Markdown link text.
+        (
+            "Visit [https://example.com](https://example.com) for details.",
+            "Visit [URL] for details.",
+        ),
+
+        # URL policy: each URL occurrence receives its own placeholder.
+        (
+            "Compare https://one.example and https://two.example.",
+            "Compare [URL] and [URL].",
+        ),
+
+        # URL policy: a commit message containing only a URL becomes empty.
+        (
+            "http://jira.activemq.org/jira/browse/AMQ-612",
+            "",
+        ),
+
+        # URL policy: multiple URL-only lines also become empty.
+        (
+            "http://example.com/one\\nhttps://example.com/two",
+            "",
         ),
 
         # Test 2: Remove git-svn-id metadata.
@@ -1118,7 +1268,7 @@ def run_tests():
         # Test 10: Remove issue identifiers from Markdown link text.
         (
             "See [ZEPPELIN-3882](https://example.com/ZEPPELIN-3882)",
-            "See",
+            "See [URL]",
         ),
 
         # Test 11: Remove an empty PR-template section.
@@ -1192,7 +1342,7 @@ def run_tests():
         # Test 22: Remove an issue identifier from a Markdown URL reference.
         (
             "Fix parser. See [SPARK-123](https://issues.apache.org/jira/browse/SPARK-123)",
-            "Fix parser. See",
+            "Fix parser. See [URL]",
         ),
 
         # Test 23: Remove brackets surrounding an issue identifier.
@@ -1365,6 +1515,21 @@ def run_tests():
         (
             "Before\n```\nimplementation\n````\nAfter",
             "Before",
+        ),
+        # URL/issue-ID interaction: remove parentheses left around a URL.
+        (
+            "There's an open JIRA ([SPARK-6026](https://issues.apache.org/jira/browse/SPARK-6026))",
+            "There's an open JIRA [URL]",
+        ),
+
+        # Nested URL-only parentheses are removed at any depth.
+        ("JIRA ((https://example.com))", "JIRA [URL]"),
+        ("JIRA (((https://example.com)))", "JIRA [URL]"),
+
+        # Meaningful parentheses remain intact.
+        (
+            "See documentation (available at https://example.com) before proceeding.",
+            "See documentation (available at [URL]) before proceeding.",
         ),
     ]
 
