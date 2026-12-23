@@ -15,23 +15,17 @@ This script does NOT modify the production cleaner or the dataset.
 
 Run from the repository root:
 
-    python -m apachejit_enrichment.investigation.inspect_inline_code_removal
+    uv run python investigation/inspect_inline_code_removal.py
 """
 
 from pathlib import Path
-import sys
 import unicodedata
 
 import pandas as pd
 
-# When this file is run directly from the repository root, Python puts only
-# ``investigation/`` on sys.path. Add the parent of the project directory so
-# the package import below works without requiring PYTHONPATH to be set.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT.parent) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT.parent))
 
-from apachejit_enrichment.experiment import preprocess_commit_messages as cleaner
+from experiment import preprocess_commit_messages as cleaner
 
 
 # ============================================================

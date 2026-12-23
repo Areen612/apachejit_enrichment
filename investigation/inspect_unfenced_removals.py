@@ -9,19 +9,15 @@ review without copying its internal matching logic.
 from __future__ import annotations
 
 from difflib import SequenceMatcher
-import sys
 from pathlib import Path
 
 import pandas as pd
 
 
-# The project is a flat repository. Add its parent only so direct execution
-# from the repository root can use the canonical package import below.
+# Resolve the project root for dataset and report paths.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT.parent) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT.parent))
 
-from apachejit_enrichment.experiment.preprocess_commit_messages import (
+from experiment.preprocess_commit_messages import (
     AUTHOR_OR_REVIEW_METADATA_PATTERN,
     CONFIG_PATTERN,
     DIFF_START_PATTERN,

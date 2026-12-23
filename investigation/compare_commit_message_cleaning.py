@@ -14,18 +14,13 @@ with --long-percentile.
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT.parent) not in sys.path:
-    # The flat repository is executed directly from its root, so Python does
-    # not otherwise expose the parent needed for the project package import.
-    sys.path.insert(0, str(PROJECT_ROOT.parent))
 
-from apachejit_enrichment.experiment.preprocess_commit_messages import (
+from experiment.preprocess_commit_messages import (
     CLEAN_COLUMN,
     MESSAGE_COLUMN,
     preprocess_dataframe,

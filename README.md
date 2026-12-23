@@ -235,7 +235,7 @@ The final cleaned outputs are:
 After preprocessing, run the existing baseline investigation:
 
 ```bash
-python investigation/long_commit_messages_investigation.py
+uv run python investigation/long_commit_messages_investigation.py
 ```
 
 It reads `outputs/apachejit_commit_messages_preprocessed.parquet` and writes `baseline_long_messages.csv` and `baseline_long_messages.txt` under `outputs/investigation/`. If the Parquet artifact is unavailable to the local PyArrow version, the paired CSV output is used instead.
@@ -243,7 +243,7 @@ It reads `outputs/apachejit_commit_messages_preprocessed.parquet` and writes `ba
 To compare original and cleaned message lengths, run:
 
 ```bash
-python investigation/compare_commit_message_cleaning.py
+uv run python investigation/compare_commit_message_cleaning.py
 ```
 
 The comparison report is written to `outputs/investigation/long_message_before_after_comparison.csv`.
