@@ -16,7 +16,7 @@ def load_model(device: str = "mps") -> SentenceTransformer:
         device=device,
     )
 
-    actual_dimension = model.get_sentence_embedding_dimension()
+    actual_dimension = model.get_embedding_dimension()
     actual_max_length = model.max_seq_length
 
     if actual_dimension != EXPECTED_DIMENSION:

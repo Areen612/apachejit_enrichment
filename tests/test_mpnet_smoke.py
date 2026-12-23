@@ -21,7 +21,7 @@ def model():
 
 def test_model_configuration(model):
     assert model.device.type == "mps"
-    assert model.get_sentence_embedding_dimension() == EXPECTED_DIMENSION
+    assert model.get_embedding_dimension() == EXPECTED_DIMENSION
     assert model.max_seq_length == EXPECTED_MAX_SEQUENCE_LENGTH
 
 
