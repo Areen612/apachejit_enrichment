@@ -31,3 +31,6 @@ venv/
 # Temporary files
 *.log
 *.tmp
+
+# Python packaging metadata
+*.egg-info/

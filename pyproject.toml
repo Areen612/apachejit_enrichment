@@ -1,3 +1,8 @@
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "apachejit-enrichment"
 version = "0.1.0"
@@ -13,6 +18,10 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["experiment*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
