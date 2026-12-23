@@ -1,11 +1,9 @@
-"""Jina Embeddings v3 configuration and model loading."""
+"""Jina Embeddings v3 configuration, loading, and encoding."""
 
+import numpy as np
 import torch
+import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
-from transformers.tokenization_utils_base import PreTrainedTokenizerBase
-from transformers.models.jina_embeddings_v3.modeling_jina_embeddings_v3 import (
-    JinaEmbeddingsV3Model,
-)
 
 MODEL_NAME = "jinaai/jina-embeddings-v3-hf"
 
@@ -15,9 +13,7 @@ EXPECTED_MAX_SEQUENCE_LENGTH = 8192
 TASKS = ("classification", "text_matching")
 
 
-def load_model(
-    device: str = "mps",
-) -> tuple[JinaEmbeddingsV3Model, PreTrainedTokenizerBase]:
+def load_model(device: str = "mps"):
     """Load Jina Embeddings v3 and its tokenizer."""
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
@@ -46,3 +42,79 @@ def load_model(
         )
 
     return model, tokenizer
+
+
+def encode_texts(
+    model,
+    tokenizer,
+    texts: list[str],
+    task: str,
+    batch_size: int = 16,
+    max_length: int = EXPECTED_MAX_SEQUENCE_LENGTH,
+) -> np.ndarray:
+    """Generate normalized sentence embeddings using a Jina task adapter."""
+
+    if task not in TASKS:
+        raise ValueError(
+            f"Unsupported task '{task}'. Choose from {TASKS}."
+        )
+
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1.")
+
+    if not 1 <= max_length <= EXPECTED_MAX_SEQUENCE_LENGTH:
+        raise ValueError(
+            f"max_length must be between 1 and "
+            f"{EXPECTED_MAX_SEQUENCE_LENGTH}."
+        )
+
+    if not texts:
+        return np.empty((0, EXPECTED_DIMENSION), dtype=np.float32)
+
+    if not all(isinstance(text, str) for text in texts):
+        raise TypeError("All input texts must be strings.")
+
+    device = next(model.parameters()).device
+
+    model.set_adapter(task)
+
+    all_embeddings = []
+
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start : start + batch_size]
+
+        encoded = tokenizer(
+            batch,
+            padding=True,
+            truncation=True,
+            max_length=max_length,
+            return_tensors="pt",
+        )
+
+        encoded = {
+            key: value.to(device)
+            for key, value in encoded.items()
+        }
+
+        with torch.inference_mode():
+            outputs = model(**encoded)
+
+            attention_mask = encoded["attention_mask"].unsqueeze(-1)
+
+            token_embeddings = outputs.last_hidden_state
+
+            summed_embeddings = (
+                token_embeddings * attention_mask
+            ).sum(dim=1)
+
+            token_counts = attention_mask.sum(dim=1).clamp(min=1)
+
+            embeddings = summed_embeddings / token_counts
+
+            embeddings = F.normalize(embeddings, p=2, dim=1)
+
+        all_embeddings.append(
+            embeddings.cpu().numpy()
+        )
+
+    return np.concatenate(all_embeddings, axis=0)
