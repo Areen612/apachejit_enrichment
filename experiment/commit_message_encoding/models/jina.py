@@ -3,7 +3,6 @@
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
 
 MODEL_NAME = "jinaai/jina-embeddings-v3-hf"
@@ -53,7 +52,7 @@ def encode_texts(
     batch_size: int = 16,
     max_length: int = EXPECTED_MAX_SEQUENCE_LENGTH,
 ) -> np.ndarray:
-    """Generate normalized sentence embeddings using a Jina task adapter."""
+    """Generate float32, L2-normalized sentence embeddings."""
 
     if task not in TASKS:
         raise ValueError(
@@ -69,14 +68,13 @@ def encode_texts(
             f"{EXPECTED_MAX_SEQUENCE_LENGTH}."
         )
 
-    if not texts:
-        return np.empty((0, EXPECTED_DIMENSION), dtype=np.float32)
-
     if not all(isinstance(text, str) for text in texts):
         raise TypeError("All input texts must be strings.")
 
-    device = next(model.parameters()).device
+    if not texts:
+        return np.empty((0, EXPECTED_DIMENSION), dtype=np.float32)
 
+    device = next(model.parameters()).device
     model.set_adapter(task)
 
     all_embeddings = []
@@ -101,7 +99,6 @@ def encode_texts(
             outputs = model(**encoded)
 
             attention_mask = encoded["attention_mask"].unsqueeze(-1)
-
             token_embeddings = outputs.last_hidden_state
 
             summed_embeddings = (
@@ -112,10 +109,13 @@ def encode_texts(
 
             embeddings = summed_embeddings / token_counts
 
-            embeddings = F.normalize(embeddings, p=2, dim=1)
+        # Convert to NumPy float32 before normalization.
+        embeddings = embeddings.cpu().numpy().astype(np.float32)
 
-        all_embeddings.append(
-            embeddings.cpu().numpy()
-        )
+        # Perform L2 normalization in float32.
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        embeddings = embeddings / np.maximum(norms, 1e-12)
+
+        all_embeddings.append(embeddings)
 
     return np.concatenate(all_embeddings, axis=0)
