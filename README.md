@@ -232,6 +232,28 @@ variations found in ApacheJIT are removed conservatively. Ambiguous prose such
 as `patch by` or `reviewed by` is preserved and can be reviewed with the
 read-only attribution investigation.
 
+Image cleanup also removes observed clickable Markdown images and embedded HTML
+`<img>` tags, including image-only links. A literal tag inside a single-backtick
+technical example is retained and its URL follows the usual `[URL]` rule. These
+are targeted syntax rules, not a general Markdown or HTML parser. In the
+pre-regeneration audit, 66 HTML tags occurred across 31 messages; in-memory
+validation removed 65 embedded tags and retained one technical example.
+Template instructions are checked after Markdown bullet cleanup, and punctuation
+normalization no longer joins adjacent lines. The URL investigation checks its
+stage replay against the current cleaner separately from comparing the cleaner
+with the saved dataset; the saved dataset remains from the previous run until
+regeneration.
+
+The regenerated Parquet dataset has 106,674 rows and 72 empty cleaned messages.
+Its 34 source columns and original messages are unchanged; it adds only
+`commit_message_clean`, and `(project, commit_id)` has no missing or duplicate
+keys. The final URL audit found zero recognized raw URLs, 4,792 `[URL]`
+occurrences, zero replay or saved-dataset mismatches, and zero cases requiring
+manual review. Ten URL disappearances are explicitly attributed to embedded
+HTML-image removal. The sole remaining recognized `<img>` tag is the retained
+backticked technical example; ambiguous attribution expressions remain outside
+the automatic cleaning rules.
+
 The final cleaned outputs are:
 
 - `outputs/apachejit_commit_messages_preprocessed.parquet`

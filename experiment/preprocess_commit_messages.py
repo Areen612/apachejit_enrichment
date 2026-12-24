@@ -588,6 +588,13 @@ MARKDOWN_IMAGE_PATTERN = re.compile(
 MARKDOWN_IMAGE_REFERENCE_PATTERN = re.compile(
     r"!\[([^\]]*)\]\[([^\]]*)\]"
 )
+CLICKABLE_MARKDOWN_IMAGE_PATTERN = re.compile(
+    r"\[!\[[^\]]*\]\([^\n)]*\)\]\([^\n)]*\)"
+)
+HTML_IMAGE_PATTERN = re.compile(r"<img\b[^>\n]*>", re.IGNORECASE)
+CLICKABLE_HTML_IMAGE_PATTERN = re.compile(
+    r"\[\s*<img\b[^>\n]*>\s*\]\([^\n)]*\)", re.IGNORECASE
+)
 
 MARKDOWN_REFERENCE_DEFINITION_PATTERN = re.compile(
     r"^\s*\[([^\]]+)\]:\s*"
@@ -678,6 +685,8 @@ def clean_markdown_line(line: str) -> str:
     # Remove complete Markdown image expressions before ordinary Markdown
     # links and before URL replacement. Image destinations are intentionally
     # discarded rather than converted to [URL].
+    line = CLICKABLE_MARKDOWN_IMAGE_PATTERN.sub("", line)
+    line = CLICKABLE_HTML_IMAGE_PATTERN.sub("", line)
     line = MARKDOWN_IMAGE_PATTERN.sub("", line)
     line = MARKDOWN_IMAGE_REFERENCE_PATTERN.sub("", line)
 
@@ -776,6 +785,22 @@ def clean_markdown(text: str) -> str:
         cleaned_lines.append(clean_markdown_line(line))
 
     return "\n".join(cleaned_lines)
+
+
+def remove_embedded_html_images(text: str) -> str:
+    """Remove image tags outside the existing single-backtick inline spans."""
+    def clean_segment(segment: str) -> str:
+        segment = CLICKABLE_HTML_IMAGE_PATTERN.sub(" ", segment)
+        return HTML_IMAGE_PATTERN.sub(" ", segment)
+
+    parts = []
+    offset = 0
+    for match in INLINE_CODE_PATTERN.finditer(text):
+        parts.append(clean_segment(text[offset:match.start()]))
+        parts.append(match.group(0))
+        offset = match.end()
+    parts.append(clean_segment(text[offset:]))
+    return "".join(parts)
 
 
 def normalize_heading(line: str) -> str:
@@ -1056,8 +1081,10 @@ def clean_commit_message(value) -> str:
     # heading that has an image attached to it from becoming indistinguishable
     # from an originally empty template section after the image is removed.
     text = remove_pr_template_prompts(text)
-    text = remove_placeholder_lines(text)
     text = remove_empty_template_headings(text)
+
+    # Protect literal image tags in backticked technical examples.
+    text = remove_embedded_html_images(text)
 
     # Remove inline source expressions before Markdown cleanup strips backticks.
     text = remove_inline_code_snippets(text)
@@ -1065,6 +1092,9 @@ def clean_commit_message(value) -> str:
     # Clean Markdown before removing URLs.
     # This preserves visible text from Markdown links.
     text = clean_markdown(text)
+    # Bullet markers are gone here; the existing anchored placeholder rules
+    # now recognize the normalized PR-template instructions.
+    text = remove_placeholder_lines(text)
 
     # Replace remaining URLs with [URL], preserving surrounding prose.
     # Parentheses are removed only when they contain the URL alone.
@@ -1096,7 +1126,7 @@ def clean_commit_message(value) -> str:
     )
     text = ISSUE_PATTERN.sub(ISSUE_PLACEHOLDER, text)
 
-    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r"[ \t]+([,.;:!?])", r"\1", text)
 
     # Normalize whitespace within each line while preserving
     # paragraph boundaries between non-empty lines.

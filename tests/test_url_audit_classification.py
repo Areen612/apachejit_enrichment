@@ -1,0 +1,17 @@
+"""URL audit classification for removed embedded images."""
+
+from experiment import preprocess_commit_messages as cleaner
+from investigation.investigate_url_cleaning import (
+    classify_disappearance,
+    trace_cleaning_stages,
+)
+
+
+def test_html_image_disappearance_is_explained():
+    message = 'Fix rendering. <img src="https://example.com/image.png"> Done.'
+    trace = trace_cleaning_stages(message, cleaner)
+
+    assert trace["replayed_cleaned"] == trace["expected_cleaned"]
+    assert classify_disappearance(
+        message, trace["expected_cleaned"], trace["stages"]
+    ) == ("html_image_removed_before_url_replacement", "html_image_removal")

@@ -239,3 +239,31 @@ def test_ordinary_markdown_links_and_brackets_remain_unchanged(original):
     }[original]
 
     assert clean_commit_message(original) == expected
+
+
+def test_clickable_markdown_image_and_ordinary_link():
+    assert clean_commit_message(
+        "Fix rendering. [![Screenshot](image.png)](https://example.com) "
+        "See [guide](https://example.com/docs)."
+    ) == "Fix rendering. See guide [URL]."
+
+
+def test_html_images_and_literal_example():
+    assert clean_commit_message(
+        'Fix rendering. <IMG height=40 src="https://example.com/image.png"/> '
+        'See https://example.com/docs'
+    ) == "Fix rendering. See [URL]"
+    assert clean_commit_message(
+        'Calling `img("http://www.google.com")` returns '
+        '`"<img src=\'http://www.google.com\' />"`.'
+    ) == 'Calling img("[URL]") returns "<img src=\'[URL]\' />".'
+
+
+def test_placeholder_bullet_and_line_boundary():
+    assert clean_commit_message(
+        "Meaningful answer.\n* Put link here, and add [ZEPPELIN-*Jira number*] "
+        "in PR title, eg. [ZEPPELIN-533]\nKeep this explanation."
+    ) == "Meaningful answer.\nKeep this explanation."
+    assert clean_commit_message("username squito\n./dev/run-tests\ntestOnly Suite") == (
+        "username squito\n./dev/run-tests\ntestOnly Suite"
+    )

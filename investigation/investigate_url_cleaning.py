@@ -169,11 +169,20 @@ def trace_cleaning_stages(value: Any, cleaner) -> dict[str, Any]:
     text = cleaner.remove_non_prose_lines(text)
     record("non_prose_removal")
 
+    text = cleaner.remove_pr_template_prompts(text)
+    record("pr_template_prompt_removal")
+    text = cleaner.remove_empty_template_headings(text)
+    record("empty_template_section_removal")
+    text = cleaner.remove_embedded_html_images(text)
+    record("html_image_removal")
+
     text = cleaner.remove_inline_code_snippets(text)
     record("inline_code_cleanup")
 
     text = cleaner.clean_markdown(text)
     record("markdown_cleanup")
+    text = cleaner.remove_placeholder_lines(text)
+    record("placeholder_instruction_removal")
 
     text = cleaner.replace_urls_with_placeholder(text)
     record("url_replacement")
@@ -196,17 +205,8 @@ def trace_cleaning_stages(value: Any, cleaner) -> dict[str, Any]:
         flags=re.IGNORECASE,
     )
     text = cleaner.ISSUE_PATTERN.sub(cleaner.ISSUE_PLACEHOLDER, text)
-    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r"[ \t]+([,.;:!?])", r"\1", text)
     record("issue_id_replacement")
-
-    text = cleaner.remove_pr_template_prompts(text)
-    record("pr_template_prompt_removal")
-
-    text = cleaner.remove_placeholder_lines(text)
-    record("placeholder_instruction_removal")
-
-    text = cleaner.remove_empty_template_headings(text)
-    record("empty_template_section_removal")
 
     text = normalize_final_whitespace(text)
     record("whitespace_normalization")
@@ -284,6 +284,8 @@ def classify_disappearance(
             return "fenced_code_removed_before_url_replacement", stage_without_urls
         if stage_without_urls == "non_prose_removal":
             return "non_prose_removed_before_url_replacement", stage_without_urls
+        if stage_without_urls == "html_image_removal":
+            return "html_image_removed_before_url_replacement", stage_without_urls
         if stage_without_urls == "inline_code_cleanup":
             return "inline_code_removed_before_url_replacement", stage_without_urls
         if stage_without_urls == "markdown_cleanup":
@@ -431,8 +433,16 @@ def main() -> None:
             print(f"  Processed {position:,}/{len(url_row_indices):,}")
 
     disappearance_df = pd.DataFrame(disappearance_rows)
-    unexplained_df = pd.DataFrame(unexplained_rows)
-    mismatch_df = pd.DataFrame(mismatch_rows)
+    unexplained_df = pd.DataFrame(unexplained_rows, columns=[
+        "row_index", "disappearance_category", "first_disappearance_stage",
+        "original_url_matches", "residual_url_matches", "commit_message",
+        "commit_message_clean",
+    ])
+    mismatch_df = pd.DataFrame(mismatch_rows, columns=[
+        "row_index", "stage_replay_matches_cleaner", "dataset_matches_cleaner",
+        "commit_message", "dataset_cleaned", "replayed_cleaned",
+        "cleaner_function_output",
+    ])
 
     if args.max_examples is not None:
         unexplained_to_save = unexplained_df.head(args.max_examples)
