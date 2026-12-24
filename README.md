@@ -218,8 +218,9 @@ python experiment/preprocess_commit_messages.py
 
 The source `commit_message` column is preserved. The processed datasets contain exactly one cleaned-message column, `commit_message_clean`, generated directly from the original message. Any prior intermediate columns such as `commit_message_clean_v2` or `commit_message_clean_v3` are omitted from the final outputs.
 
-The final cleaner removes issue identifiers, URLs, metadata trailers, and
-recognized non-prose blocks. Inline technical content is preserved by default;
+The final cleaner replaces recognized issue identifiers with `[ISSUE]`, email
+addresses with `[EMAIL]`, and URLs with `[URL]`; it removes metadata trailers
+and recognized non-prose blocks. Inline technical content is preserved by default;
 only clearly procedural commands and obvious implementation statements are
 removed, while simple non-configuration assignments may be reduced to their
 identifier.

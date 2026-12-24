@@ -19,7 +19,8 @@ processed output before this column is generated from commit_message.
 Cleaning strategy:
     1. Normalize Unicode characters and line endings.
     2. Remove invisible control and formatting characters.
-    3. Remove recognized metadata trailers and issue identifiers; replace URLs with [URL].
+    3. Remove recognized metadata trailers; replace URLs with [URL], email
+       addresses with [EMAIL], and issue identifiers with [ISSUE].
     4. Remove fenced code blocks and identifiable inline code snippets.
     5. Remove identifiable diffs, logs, stack traces, and configuration dumps.
     6. Remove squashed commit-history sections and PR-template prompts.
@@ -83,7 +84,7 @@ CLEAN_COLUMN = "commit_message_clean"
 # 2. REGULAR EXPRESSIONS
 # ==================================================
 
-# Match Apache Jira-style issue identifiers for final removal.
+# Match Apache Jira-style issue identifiers for placeholder replacement.
 # Examples:
 #   AMQ-4909
 #   GROOVY-41
@@ -113,6 +114,9 @@ URL_PATTERN = re.compile(
 EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
+
+ISSUE_PLACEHOLDER = "[ISSUE]"
+EMAIL_PLACEHOLDER = "[EMAIL]"
 
 # Recognized metadata trailers that do not describe the change itself.
 # These are removed when they appear as complete lines.
@@ -848,62 +852,6 @@ def remove_empty_template_headings(text: str) -> str:
 # 5. COMMIT MESSAGE CLEANING
 # ==================================================
 
-LEADING_ISSUE_ID_PATTERN = re.compile(
-    r"(?:\[[A-Z][A-Z0-9]+-\d+\]|[A-Z][A-Z0-9]+-\d+)",
-    re.IGNORECASE,
-)
-
-
-def remove_leading_issue_id_separator(text: str) -> str:
-    """Remove a delimiter immediately following one or more leading issue IDs.
-
-    Multiple leading issue IDs are supported, for example:
-        KAFKA-2663 KAFKA-2664; Add quota-delay handling
-        -> KAFKA-2663 KAFKA-2664 Add quota-delay handling
-
-    A punctuation mark separated from the issue ID by whitespace is removed
-    only when it is a standalone separator. This preserves technical tokens
-    such as ".Net", ".META.", and "./zkCli.sh".
-    """
-    leading_ids = re.match(
-        rf"^\s*{LEADING_ISSUE_ID_PATTERN.pattern}"
-        rf"(?:\s+{LEADING_ISSUE_ID_PATTERN.pattern})*",
-        text,
-        re.IGNORECASE,
-    )
-
-    if not leading_ids:
-        return text
-
-    prefix_end = leading_ids.end()
-    remainder = text[prefix_end:]
-
-    # A punctuation mark directly attached to the final issue ID is a
-    # delimiter. Remove it even when the following text has no whitespace.
-    if remainder.startswith((".", ";", ":")):
-        # An ellipsis is meaningful punctuation, not a removable separator.
-        if remainder.startswith("...") or remainder.startswith("…"):
-            return text
-        remainder = re.sub(r"^[.;:]+", "", remainder, count=1)
-        # Removing an attached delimiter must not join the issue ID to the
-        # first character of the actual message.
-        if remainder and not remainder[0].isspace():
-            remainder = " " + remainder
-        return text[:prefix_end] + remainder
-
-    # When separated by whitespace, remove punctuation only if it is itself
-    # standalone. Do not remove the dot in ".Net", ".META.", or "./tool".
-    # Preserve an ellipsis even when it follows the issue IDs after whitespace.
-    if not re.match(r"^\s+(?:\.\.\.|…)", remainder):
-        remainder = re.sub(
-            r"^\s+[.;:]+(?=\s|$)\s*",
-            " ",
-            remainder,
-            count=1,
-        )
-    return text[:prefix_end] + remainder
-
-
 def replace_urls_with_placeholder(text: str) -> str:
     """
     Replace URL occurrences with [URL] while preserving surrounding prose.
@@ -947,8 +895,9 @@ def remove_empty_url_parentheses(text: str) -> str:
     """
     Remove parentheses whose only remaining content is a URL placeholder.
 
-    Apply this after issue-ID removal because removing an issue identifier
-    can leave an otherwise empty pair of parentheses around [URL].
+    Apply this after issue-ID placeholder replacement because earlier
+    transformations can leave an otherwise empty pair of parentheses around
+    [URL].
     Repeating the substitution handles nested parentheses of any depth:
         ([URL])       -> [URL]
         (([URL]))     -> [URL]
@@ -972,7 +921,7 @@ def remove_empty_url_parentheses(text: str) -> str:
     """
     Remove parentheses whose only remaining content is a URL placeholder.
 
-    Run after issue-ID removal. Repeated substitution handles nested pairs
+    Run after placeholder replacement. Repeated substitution handles nested pairs
     while preserving parentheses that contain meaningful text.
     """
     while EMPTY_URL_PARENS_PATTERN.search(text):
@@ -994,7 +943,8 @@ def clean_commit_message(value) -> str:
         4. Remove invisible control and formatting characters.
         5. Remove recognized metadata trailers.
         6. Clean Markdown formatting and links.
-        7. Remove email addresses and issue IDs; replace URLs with [URL].
+        7. Replace URLs with [URL], email addresses with [EMAIL], and issue
+           identifiers with [ISSUE].
         8. Remove known placeholder instructions.
         9. Remove recognized empty PR-template headings.
        10. Normalize whitespace.
@@ -1052,34 +1002,35 @@ def clean_commit_message(value) -> str:
     # This preserves visible text from Markdown links.
     text = clean_markdown(text)
 
-    # Remove email addresses.
-    text = EMAIL_PATTERN.sub(" ", text)
-
     # Replace remaining URLs with [URL], preserving surrounding prose.
     # Parentheses are removed only when they contain the URL alone.
     text = replace_urls_with_placeholder(text)
 
-    # Remove empty angle brackets left by an email address or URL, without
-    # touching generic types or other meaningful angle-bracket expressions.
+    # Replace email addresses while preserving their presence in the prose.
+    text = EMAIL_PATTERN.sub(EMAIL_PLACEHOLDER, text)
+
+    # Remove angle brackets around an email placeholder, without touching
+    # generic types or other meaningful angle-bracket expressions.
+    text = re.sub(
+        rf"<\s*{re.escape(EMAIL_PLACEHOLDER)}\s*>",
+        EMAIL_PLACEHOLDER,
+        text,
+    )
+
+    # Remove empty angle brackets left by other cleanup, without touching
+    # generic types or other meaningful angle-bracket expressions.
     text = re.sub(r"<\s*>", " ", text)
 
-    # Remove only a separator belonging to a leading issue-ID prefix.
-    # The helper supports repeated leading issue IDs and preserves technical
-    # punctuation such as ".Net", ".META.", and "./zkCli.sh".
-    text = remove_leading_issue_id_separator(text)
-
-    # Remove brackets that contain only an issue identifier along with the ID.
-    # This prevents an empty Markdown-looking artifact such as ``[ ]``.
+    # Replace recognized issue identifiers while preserving punctuation,
+    # whitespace, and the surrounding sentence structure. URLs have already
+    # become [URL], so issue IDs inside URL destinations are not touched.
     text = re.sub(
         r"\[\s*[A-Z][A-Z0-9]+-\d+\s*\]",
-        " ",
+        ISSUE_PLACEHOLDER,
         text,
         flags=re.IGNORECASE,
     )
-
-    # Issue identifiers are not part of the final cleaned message, whether
-    # they appeared as plain text, Markdown link text, URLs, or technical text.
-    text = ISSUE_PATTERN.sub(" ", text)
+    text = ISSUE_PATTERN.sub(ISSUE_PLACEHOLDER, text)
 
     text = re.sub(r"\s+([,.;:!?])", r"\1", text)
 
@@ -1109,8 +1060,7 @@ def clean_commit_message(value) -> str:
 
     text = "\n".join(normalized_lines).strip()
 
-    # Issue-ID removal can leave empty parentheses around a URL placeholder.
-    # Apply this final normalization after URL and issue-ID processing.
+    # Apply final URL-parentheses normalization after placeholder processing.
     text = remove_empty_url_parentheses(text)
 
     # A URL placeholder carries no useful commit-message meaning by itself.
@@ -1131,10 +1081,9 @@ def run_tests():
     Validate the preprocessing rules using representative test cases.
 
     Tests cover:
-        - URL and issue-ID removal.
-        - Leading separator cleanup after single or repeated issue IDs.
+        - URL, issue-ID, and email placeholder replacement.
         - Metadata removal.
-        - Email removal.
+        - Email placeholder replacement.
         - Empty email-bracket cleanup.
         - Preservation of technical symbols.
         - Preservation of negation.
@@ -1155,7 +1104,8 @@ def run_tests():
 
     test_messages = [
 
-        # Test 1: Remove a Jira URL and its issue identifier.
+        # Test 1: Replace the URL while leaving its issue identifier in the URL
+        # destination protected by the URL placeholder.
         (
             "Fix bug in parser. "
             "https://issues.apache.org/jira/browse/GROOVY-41",
@@ -1218,21 +1168,21 @@ def run_tests():
             "Fixing some debug stuff.",
         ),
 
-        # Test 3: Remove Signed-off-by metadata and its email address.
+        # Test 3: Remove the complete Signed-off-by metadata line.
         (
             "Fix null handling.\n\n"
             "Signed-off-by: Developer <dev@example.com>",
             "Fix null handling.",
         ),
 
-        # Test 4: Preserve meaningful technical operators and remove issue IDs.
+        # Test 4: Preserve meaningful technical operators and replace issue IDs.
         (
             "Backend borks on && binary op.\n\n"
             "See GROOVY-41 for details.",
-            "Backend borks on && binary op.\nSee for details.",
+            "Backend borks on && binary op.\nSee [ISSUE] for details.",
         ),
 
-        # Test 5: Remove a standalone issue URL completely.
+        # Test 5: Remove a standalone URL completely.
         (
             "https://issues.apache.org/jira/browse/AMQ-4909",
             "",
@@ -1244,10 +1194,10 @@ def run_tests():
             "Do not remove this functionality!",
         ),
 
-        # Test 7: Remove a leading Markdown list marker.
+        # Test 7: Remove a leading Markdown list marker and replace the issue ID.
         (
             "- improve kahadb archive logs. This closes #50 AMQ-5438",
-            "improve kahadb archive logs. This closes #50",
+            "improve kahadb archive logs. This closes #50 [ISSUE]",
         ),
 
         # Test 8: Remove Markdown heading markers but retain heading text.
@@ -1265,10 +1215,10 @@ def run_tests():
             "Update documentation",
         ),
 
-        # Test 10: Remove issue identifiers from Markdown link text.
+        # Test 10: Replace issue identifiers in Markdown link text.
         (
             "See [ZEPPELIN-3882](https://example.com/ZEPPELIN-3882)",
-            "See [URL]",
+            "See [ISSUE] [URL]",
         ),
 
         # Test 11: Remove an empty PR-template section.
@@ -1285,10 +1235,10 @@ def run_tests():
             "Use && instead of and.",
         ),
 
-        # Test 13: Remove multiple issue identifiers.
+        # Test 13: Replace multiple issue identifiers independently.
         (
             "Fix AMQ-123 and AMQ-456.",
-            "Fix and.",
+            "Fix [ISSUE] and [ISSUE].",
         ),
 
         # Test 14: Remove a fenced source-code block but preserve explanation.
@@ -1339,128 +1289,128 @@ def run_tests():
             "The method now handles null values.",
         ),
 
-        # Test 22: Remove an issue identifier from a Markdown URL reference.
+        # Test 22: Replace visible issue text but not the URL destination.
         (
             "Fix parser. See [SPARK-123](https://issues.apache.org/jira/browse/SPARK-123)",
-            "Fix parser. See [URL]",
+            "Fix parser. See [ISSUE] [URL]",
         ),
 
-        # Test 23: Remove brackets surrounding an issue identifier.
+        # Test 23: Replace an issue identifier inside brackets.
         (
             "[AMQ-123] Fix the parser.",
-            "Fix the parser.",
+            "[ISSUE] Fix the parser.",
         ),
 
-        # Test 28: Remove a period exposed after a leading issue identifier.
+        # Test 28: Preserve punctuation after a leading issue identifier.
         (
             "HDFS-490. Eliminate the deprecated warnings.",
-            "Eliminate the deprecated warnings.",
+            "[ISSUE]. Eliminate the deprecated warnings.",
         ),
 
-        # Test 29: Remove a semicolon exposed after a leading issue identifier.
+        # Test 29: Preserve a semicolon after a leading issue identifier.
         (
             "AMQ-123; Garbage collect expired messages.",
-            "Garbage collect expired messages.",
+            "[ISSUE]; Garbage collect expired messages.",
         ),
 
-        # Test 30: Remove a colon exposed after a leading issue identifier.
+        # Test 30: Preserve a colon after a leading issue identifier.
         (
             "GROOVY-41: patch applied",
-            "patch applied",
+            "[ISSUE]: patch applied",
         ),
 
         # Test 32: Preserve the leading dot in the .Net technology name.
         (
             "IGNITE-1768 .Net: Review portable configuration.",
-            ".Net: Review portable configuration.",
+            "[ISSUE].Net: Review portable configuration.",
         ),
 
         # Test 33: Preserve the ./ prefix in a relative script path.
         (
             "ZOOKEEPER-1220. ./zkCli.sh 'create' command",
-            "./zkCli.sh 'create' command",
+            "[ISSUE]../zkCli.sh 'create' command",
         ),
 
-        # Test 39: Remove an issue-ID separator attached directly to the ID.
+        # Test 39: Preserve punctuation attached directly to the issue ID.
         (
             "HDFS-1638.DataNode should recover the block.",
-            "DataNode should recover the block.",
+            "[ISSUE].DataNode should recover the block.",
         ),
 
-        # Test 40: Remove an attached colon before text with no intervening space.
+        # Test 40: Preserve an attached colon before text with no intervening space.
         (
             "CAMEL-1614:Fixed bug in the route.",
-            "Fixed bug in the route.",
+            "[ISSUE]:Fixed bug in the route.",
         ),
 
         # Test 41: Preserve a technology name whose leading dot follows whitespace.
         (
             "IGNITE-1768 .Net: Review portable configuration.",
-            ".Net: Review portable configuration.",
+            "[ISSUE].Net: Review portable configuration.",
         ),
 
         # Test 42: Preserve a configuration-directory token beginning with a dot.
         (
             "HBASE-1334 .META. directory handling.",
-            ".META. directory handling.",
+            "[ISSUE].META. directory handling.",
         ),
 
-        # Test 43: Remove the issue separator but preserve the relative path prefix.
+        # Test 43: Preserve the issue separator and relative path punctuation.
         (
             "ZOOKEEPER-1220. ./zkCli.sh 'create' command",
-            "./zkCli.sh 'create' command",
+            "[ISSUE]../zkCli.sh 'create' command",
         ),
 
         # Preserve an ellipsis after a leading issue ID; it is punctuation, not a separator.
         (
             "CAMEL-469 ... and one more.",
-            "... and one more.",
+            "[ISSUE]... and one more.",
         ),
         (
             "HBASE-2935 ... missing file",
-            "... missing file",
+            "[ISSUE]... missing file",
         ),
 
-        # Test 40: Remove a separator after repeated leading issue IDs.
+        # Test 40: Preserve a separator after repeated leading issue IDs.
         (
             "GROOVY-4213 GROOVY-4213: add a logger transform",
-            "add a logger transform",
+            "[ISSUE] [ISSUE]: add a logger transform",
         ),
 
-        # Test 41: Remove a semicolon after repeated leading Kafka issue IDs.
+        # Test 41: Preserve a semicolon after repeated leading Kafka issue IDs.
         (
             "KAFKA-2663 KAFKA-2664; Add quota-delay handling",
-            "Add quota-delay handling",
+            "[ISSUE] [ISSUE]; Add quota-delay handling",
         ),
 
-        # Test 42: Remove a semicolon after another repeated Kafka issue-ID pair.
+        # Test 42: Preserve a semicolon after another repeated Kafka issue-ID pair.
         (
             "KAFKA-2456 KAFKA-2472; SSL clean-ups",
-            "SSL clean-ups",
+            "[ISSUE] [ISSUE]; SSL clean-ups",
         ),
 
-        # Test 43: Remove a semicolon after repeated security-config issue IDs.
+        # Test 43: Preserve a semicolon after repeated security-config issue IDs.
         (
             "KAFKA-3051 KAFKA-3048; Security config validation",
-            "Security config validation",
+            "[ISSUE] [ISSUE]; Security config validation",
         ),
 
-        # Test 31: Preserve punctuation elsewhere after issue-ID removal.
+        # Test 31: Preserve punctuation elsewhere after issue-ID replacement.
         (
             "Fix AMQ-123. Preserve this; punctuation: exactly!",
-            "Fix. Preserve this; punctuation: exactly!",
+            "Fix [ISSUE]. Preserve this; punctuation: exactly!",
         ),
 
-        # Test 24: Remove an email address and its empty angle brackets.
+        # Test 24: Replace an email address and remove its surrounding brackets.
         (
             "Chris Egerton <email@example.com>",
-            "Chris Egerton",
+            "Chris Egerton [EMAIL]",
         ),
 
-        # Test 25: Remove whitespace-only email brackets.
+        # Test 25: Replace an email address inside whitespace-only brackets.
         (
             "Chris Egerton <  email@example.com  >",
-            "Chris Egerton",
+            "Chris Egerton [EMAIL]",
         ),
 
         # Test 26: Preserve API, type, and filename context.
@@ -1516,10 +1466,11 @@ def run_tests():
             "Before\n```\nimplementation\n````\nAfter",
             "Before",
         ),
-        # URL/issue-ID interaction: remove parentheses left around a URL.
+        # URL/issue-ID interaction: retain meaningful parentheses around the
+        # issue placeholder and URL placeholder.
         (
             "There's an open JIRA ([SPARK-6026](https://issues.apache.org/jira/browse/SPARK-6026))",
-            "There's an open JIRA [URL]",
+            "There's an open JIRA ([ISSUE] [URL])",
         ),
 
         # Nested URL-only parentheses are removed at any depth.

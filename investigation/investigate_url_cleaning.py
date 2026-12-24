@@ -95,7 +95,6 @@ def load_cleaner():
         "remove_inline_code_snippets",
         "clean_markdown",
         "replace_urls_with_placeholder",
-        "remove_leading_issue_id_separator",
         "remove_pr_template_prompts",
         "remove_placeholder_lines",
         "remove_empty_template_headings",
@@ -176,25 +175,29 @@ def trace_cleaning_stages(value: Any, cleaner) -> dict[str, Any]:
     text = cleaner.clean_markdown(text)
     record("markdown_cleanup")
 
-    text = cleaner.EMAIL_PATTERN.sub(" ", text)
-    record("email_removal")
-
     text = cleaner.replace_urls_with_placeholder(text)
     record("url_replacement")
+
+    text = cleaner.EMAIL_PATTERN.sub(cleaner.EMAIL_PLACEHOLDER, text)
+    text = re.sub(
+        rf"<\s*{re.escape(cleaner.EMAIL_PLACEHOLDER)}\s*>",
+        cleaner.EMAIL_PLACEHOLDER,
+        text,
+    )
+    record("email_replacement")
 
     text = re.sub(r"<\s*>", " ", text)
     record("empty_angle_bracket_cleanup")
 
-    text = cleaner.remove_leading_issue_id_separator(text)
     text = re.sub(
         r"\[\s*[A-Z][A-Z0-9]+-\d+\s*\]",
-        " ",
+        cleaner.ISSUE_PLACEHOLDER,
         text,
         flags=re.IGNORECASE,
     )
-    text = cleaner.ISSUE_PATTERN.sub(" ", text)
+    text = cleaner.ISSUE_PATTERN.sub(cleaner.ISSUE_PLACEHOLDER, text)
     text = re.sub(r"\s+([,.;:!?])", r"\1", text)
-    record("issue_id_removal")
+    record("issue_id_replacement")
 
     text = cleaner.remove_pr_template_prompts(text)
     record("pr_template_prompt_removal")
@@ -208,7 +211,7 @@ def trace_cleaning_stages(value: Any, cleaner) -> dict[str, Any]:
     text = normalize_final_whitespace(text)
     record("whitespace_normalization")
 
-    # Newer versions apply this final cleanup after issue-ID removal so that
+    # Newer versions apply this final cleanup after placeholder replacement so
     # nested parentheses containing only [URL] are removed iteratively.
     final_parentheses_cleanup = getattr(
         cleaner, "remove_empty_url_parentheses", None
@@ -285,8 +288,8 @@ def classify_disappearance(
             return "inline_code_removed_before_url_replacement", stage_without_urls
         if stage_without_urls == "markdown_cleanup":
             return "markdown_cleanup_removed_url_destination", stage_without_urls
-        if stage_without_urls == "email_removal":
-            return "email_stage_removed_remaining_url", stage_without_urls
+        if stage_without_urls == "email_replacement":
+            return "email_stage_changed_remaining_url", stage_without_urls
         return "url_removed_before_replacement_other_stage", stage_without_urls
 
     placeholder_stage = first_stage_without_placeholder(stages)
