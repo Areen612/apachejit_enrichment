@@ -1,3 +1,4 @@
+
 """Jina Embeddings v3 configuration, loading, and encoding."""
 
 import numpy as np

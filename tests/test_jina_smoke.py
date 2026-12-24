@@ -1,3 +1,4 @@
+
 """Smoke tests for Jina Embeddings v3."""
 
 import numpy as np

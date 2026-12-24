@@ -1,12 +1,14 @@
 
 """Smoke tests for the MPNet commit-message encoder."""
 
+import numpy as np
 import pytest
 import torch
 
 from experiment.commit_message_encoding.models.mpnet import (
     EXPECTED_DIMENSION,
     EXPECTED_MAX_SEQUENCE_LENGTH,
+    encode_texts,
     load_model,
 )
 
@@ -32,13 +34,55 @@ def test_embedding_generation(model):
         "Add unit tests for authentication service.",
     ]
 
-    embeddings = model.encode(
+    embeddings = encode_texts(
+        model,
         sentences,
-        convert_to_tensor=True,
-        show_progress_bar=False,
+        batch_size=2,
     )
 
+    assert isinstance(embeddings, np.ndarray)
     assert embeddings.shape == (3, EXPECTED_DIMENSION)
-    assert embeddings.device.type == "mps"
-    assert torch.isfinite(embeddings).all().item()
-    assert (embeddings.norm(dim=1) > 0).all().item()
+    assert embeddings.dtype == np.float32
+    assert np.isfinite(embeddings).all()
+    assert np.all(np.linalg.norm(embeddings, axis=1) > 0)
+
+    np.testing.assert_allclose(
+        np.linalg.norm(embeddings, axis=1),
+        np.ones(3),
+        atol=1e-6,
+    )
+
+
+def test_empty_input(model):
+    embeddings = encode_texts(model, [])
+
+    assert isinstance(embeddings, np.ndarray)
+    assert embeddings.shape == (0, EXPECTED_DIMENSION)
+    assert embeddings.dtype == np.float32
+
+
+def test_reusable_encoder(model):
+    sentences = [
+        "Fix null pointer exception.",
+        "Improve database performance.",
+    ]
+
+    embeddings = encode_texts(
+        model,
+        sentences,
+        batch_size=1,
+    )
+
+    assert embeddings.shape == (2, EXPECTED_DIMENSION)
+    assert embeddings.dtype == np.float32
+    assert np.isfinite(embeddings).all()
+
+
+def test_invalid_batch_size(model):
+    with pytest.raises(ValueError, match="batch_size"):
+        encode_texts(model, ["Test message"], batch_size=0)
+
+
+def test_invalid_input_type(model):
+    with pytest.raises(TypeError, match="strings"):
+        encode_texts(model, ["Valid message", 123])
