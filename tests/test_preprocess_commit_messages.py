@@ -144,3 +144,98 @@ def test_schema_preserves_original_and_unrelated_columns():
         "Fix [ISSUE]",
         "Contact [EMAIL]",
     ]
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        "Signed-off-by: Developer <dev@example.com>",
+        "Signed-off-by Developer <dev@example.com>",
+        "Signed off by : Developer <dev@example.com>",
+        "Signed-off Duo Zhang, Anoop Sam John <one@example.com, two@example.com>",
+        "Signed-off: Developer <dev@example.com>",
+        "Signed off: Developer <dev@example.com>",
+    ],
+)
+def test_confirmed_signed_off_variations_are_removed_as_complete_lines(original):
+    assert clean_commit_message(original) == ""
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        (
+            "Signed off the release after testing.",
+            "Signed off the release after testing.",
+        ),
+        (
+            "The patch was reviewed by the test harness.",
+            "The patch was reviewed by the test harness.",
+        ),
+        (
+            "Patch by reviewer@example.com was applied.",
+            "Patch by [EMAIL] was applied.",
+        ),
+        (
+            "Reviewed by the benchmark output.",
+            "Reviewed by the benchmark output.",
+        ),
+        (
+            "The code was signed-off by the release process.",
+            "The code was signed-off by the release process.",
+        ),
+    ],
+)
+def test_ambiguous_attribution_prose_is_preserved(original, expected):
+    assert clean_commit_message(original) == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        (
+            "Screenshots (if appropriate)![](screenshot.png)",
+            "Screenshots (if appropriate)",
+        ),
+        (
+            "![Screenshot](image.png) Fix the rendering issue.",
+            "Fix the rendering issue.",
+        ),
+        (
+            '![Screenshot](image.png "Title") Fix the rendering issue.',
+            "Fix the rendering issue.",
+        ),
+        (
+            "Before ![one](one.png) and ![two](two.png) after.",
+            "Before and after.",
+        ),
+        (
+            "![Screenshot][image-ref]\n[image-ref]: image.png",
+            "",
+        ),
+        (
+            "![Screenshot](https://example.com/image.png) Fix the issue.",
+            "Fix the issue.",
+        ),
+    ],
+)
+def test_markdown_images_are_removed_without_url_placeholders(original, expected):
+    assert clean_commit_message(original) == expected
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        "See [guide](https://example.com) for details.",
+        "This is important! [brackets] remain ordinary text.",
+    ],
+)
+def test_ordinary_markdown_links_and_brackets_remain_unchanged(original):
+    expected = {
+        "See [guide](https://example.com) for details.":
+            "See guide [URL] for details.",
+        "This is important! [brackets] remain ordinary text.":
+            "This is important! [brackets] remain ordinary text.",
+    }[original]
+
+    assert clean_commit_message(original) == expected

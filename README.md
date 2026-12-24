@@ -225,6 +225,13 @@ only clearly procedural commands and obvious implementation statements are
 removed, while simple non-configuration assignments may be reduced to their
 identifier.
 
+Complete Markdown image expressions and associated image-reference definitions
+are removed before URL replacement; ordinary Markdown links retain their visible
+text and existing `[URL]` behavior. Complete-line Signed-off attribution
+variations found in ApacheJIT are removed conservatively. Ambiguous prose such
+as `patch by` or `reviewed by` is preserved and can be reviewed with the
+read-only attribution investigation.
+
 The final cleaned outputs are:
 
 - `outputs/apachejit_commit_messages_preprocessed.parquet`
@@ -248,6 +255,16 @@ uv run python investigation/compare_commit_message_cleaning.py
 ```
 
 The comparison report is written to `outputs/investigation/long_message_before_after_comparison.csv`.
+
+To audit attribution-like expressions without changing the dataset or cleaner
+outputs, run:
+
+```bash
+uv run python investigation/attribution_metadata_investigation.py
+```
+
+The audit writes `attribution_metadata_investigation.csv` and
+`attribution_metadata_investigation.txt` under `outputs/investigation/`.
 
 ## Extraction methodology
 
@@ -306,12 +323,14 @@ The two-commit manual audit is a limited validation and should not be interprete
 - `outputs/samples/apachejit_enriched_v2_sample_150.csv` — illustrative 150-row sample.
 - `outputs/investigation/investigation_report.xlsx` — dataset investigation and two-commit Git comparison.
 - `outputs/investigation/baseline_long_messages.csv` and `baseline_long_messages.txt` — long-message investigation outputs.
+- `outputs/investigation/attribution_metadata_investigation.csv` and `.txt` — read-only attribution audit outputs.
 - `outputs/apachejit_commit_messages_preprocessed.parquet` and `.csv` — preprocessed full dataset with `commit_message_clean`.
 - `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv` — preprocessed 150-row sample.
 - `outputs/commit_extraction_status.parquet` and `outputs/commit_file_changes.parquet` — extraction checkpoints.
 - `experiment/extract_la_ld_code.py` — extraction, finalization, investigation, and export script.
 - `experiment/preprocess_commit_messages.py` — commit-message preprocessing script.
 - `investigation/long_commit_messages_investigation.py` — baseline long-message investigation script.
+- `investigation/attribution_metadata_investigation.py` — read-only attribution metadata investigation script.
 
 ## Reproducibility note
 

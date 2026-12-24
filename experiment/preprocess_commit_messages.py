@@ -21,7 +21,8 @@ Cleaning strategy:
     2. Remove invisible control and formatting characters.
     3. Remove recognized metadata trailers; replace URLs with [URL], email
        addresses with [EMAIL], and issue identifiers with [ISSUE].
-    4. Remove fenced code blocks and identifiable inline code snippets.
+    4. Remove complete Markdown image expressions, fenced code blocks, and
+       identifiable inline code snippets.
     5. Remove identifiable diffs, logs, stack traces, and configuration dumps.
     6. Remove squashed commit-history sections and PR-template prompts.
     7. Preserve developer-written explanations, test descriptions, and benchmark results.
@@ -122,7 +123,18 @@ EMAIL_PLACEHOLDER = "[EMAIL]"
 # These are removed when they appear as complete lines.
 METADATA_PATTERNS = [
     re.compile(r"^\s*git-svn-id\s*:.*$", re.IGNORECASE),
-    re.compile(r"^\s*Signed-off-by\s*:.*$", re.IGNORECASE),
+    # Signed-off attribution appears in several complete-line forms in the
+    # ApacheJIT source data. Keep these anchored to the start of the line so
+    # ordinary prose containing the words is not removed.
+    re.compile(r"^\s*Signed-off-by\b.*$", re.IGNORECASE),
+    re.compile(r"^\s*Signed\s+off\s+by\b.*$", re.IGNORECASE),
+    re.compile(r"^\s*Signed-off\s*:.*$", re.IGNORECASE),
+    re.compile(r"^\s*Signed\s+off\s*:.*$", re.IGNORECASE),
+    re.compile(
+        r"^\s*Signed-off\s+(?=.*(?:<[^>\n]+>|"
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})).*$",
+        re.IGNORECASE,
+    ),
     re.compile(r"^\s*Co-authored-by\s*:.*$", re.IGNORECASE),
     re.compile(r"^\s*Reviewed-by\s*:.*$", re.IGNORECASE),
     re.compile(r"^\s*Change-Id\s*:.*$", re.IGNORECASE),
@@ -567,6 +579,27 @@ def remove_pr_template_prompts(text: str) -> str:
 # 4. MARKDOWN CLEANING
 # ==================================================
 
+MARKDOWN_IMAGE_PATTERN = re.compile(
+    r"!\[[^\]]*\]\(\s*"
+    r"(?:<[^>]+>|[^)\s]+)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+)
+
+MARKDOWN_IMAGE_REFERENCE_PATTERN = re.compile(
+    r"!\[([^\]]*)\]\[([^\]]*)\]"
+)
+
+MARKDOWN_REFERENCE_DEFINITION_PATTERN = re.compile(
+    r"^\s*\[([^\]]+)\]:\s*"
+    r"(?:<[^>]+>|[^\s]+)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*$"
+)
+
+
+def normalize_markdown_reference_label(label: str) -> str:
+    """Normalize a Markdown reference label for case-insensitive matching."""
+    return re.sub(r"\s+", " ", label.strip()).casefold()
+
 def clean_markdown_line(line: str) -> str:
     """
     Remove Markdown presentation syntax from a single line.
@@ -642,6 +675,12 @@ def clean_markdown_line(line: str) -> str:
         line,
     )
 
+    # Remove complete Markdown image expressions before ordinary Markdown
+    # links and before URL replacement. Image destinations are intentionally
+    # discarded rather than converted to [URL].
+    line = MARKDOWN_IMAGE_PATTERN.sub("", line)
+    line = MARKDOWN_IMAGE_REFERENCE_PATTERN.sub("", line)
+
     # Preserve meaningful Markdown link text and represent the destination.
     #
     # [migration guide](https://example.com/migration)
@@ -716,10 +755,27 @@ def clean_markdown(text: str) -> str:
         Commit message with Markdown presentation syntax removed.
     """
 
-    return "\n".join(
-        clean_markdown_line(line)
-        for line in text.split("\n")
-    )
+    image_reference_labels = set()
+
+    for match in MARKDOWN_IMAGE_REFERENCE_PATTERN.finditer(text):
+        label = match.group(2).strip() or match.group(1).strip()
+        if label:
+            image_reference_labels.add(
+                normalize_markdown_reference_label(label)
+            )
+
+    cleaned_lines = []
+
+    for line in text.split("\n"):
+        definition = MARKDOWN_REFERENCE_DEFINITION_PATTERN.match(line)
+        if definition:
+            label = normalize_markdown_reference_label(definition.group(1))
+            if label in image_reference_labels:
+                continue
+
+        cleaned_lines.append(clean_markdown_line(line))
+
+    return "\n".join(cleaned_lines)
 
 
 def normalize_heading(line: str) -> str:
@@ -942,7 +998,8 @@ def clean_commit_message(value) -> str:
         3. Normalize line endings.
         4. Remove invisible control and formatting characters.
         5. Remove recognized metadata trailers.
-        6. Clean Markdown formatting and links.
+        6. Clean Markdown formatting, remove complete images, and preserve
+           ordinary Markdown link text.
         7. Replace URLs with [URL], email addresses with [EMAIL], and issue
            identifiers with [ISSUE].
         8. Remove known placeholder instructions.
@@ -995,6 +1052,13 @@ def clean_commit_message(value) -> str:
     # Remove identifiable un-fenced diffs, logs, stack traces, and config dumps.
     text = remove_non_prose_lines(text)
 
+    # Remove template-only content before Markdown image removal. This keeps a
+    # heading that has an image attached to it from becoming indistinguishable
+    # from an originally empty template section after the image is removed.
+    text = remove_pr_template_prompts(text)
+    text = remove_placeholder_lines(text)
+    text = remove_empty_template_headings(text)
+
     # Remove inline source expressions before Markdown cleanup strips backticks.
     text = remove_inline_code_snippets(text)
 
@@ -1033,15 +1097,6 @@ def clean_commit_message(value) -> str:
     text = ISSUE_PATTERN.sub(ISSUE_PLACEHOLDER, text)
 
     text = re.sub(r"\s+([,.;:!?])", r"\1", text)
-
-    # Remove standard PR-template questions but keep developer-written answers.
-    text = remove_pr_template_prompts(text)
-
-    # Remove recognized PR-template placeholder instructions.
-    text = remove_placeholder_lines(text)
-
-    # Remove recognized empty PR-template sections.
-    text = remove_empty_template_headings(text)
 
     # Normalize whitespace within each line while preserving
     # paragraph boundaries between non-empty lines.
@@ -1175,6 +1230,22 @@ def run_tests():
             "Fix null handling.",
         ),
 
+        # Confirmed Signed-off variations are removed as complete lines.
+        (
+            "Signed off by : Developer <dev@example.com>",
+            "",
+        ),
+        (
+            "Signed-off Duo Zhang, Anoop Sam John <one@example.com, two@example.com>",
+            "",
+        ),
+
+        # Ambiguous attribution prose remains intact.
+        (
+            "The patch was reviewed by the test harness.",
+            "The patch was reviewed by the test harness.",
+        ),
+
         # Test 4: Preserve meaningful technical operators and replace issue IDs.
         (
             "Backend borks on && binary op.\n\n"
@@ -1205,6 +1276,17 @@ def run_tests():
             "### What is this PR for?\n"
             "Add support for Point and Date types.",
             "Add support for Point and Date types.",
+        ),
+
+        # Markdown images are removed without converting their destinations
+        # into URL placeholders.
+        (
+            "Screenshots (if appropriate)![](screenshot.png)",
+            "Screenshots (if appropriate)",
+        ),
+        (
+            "![Screenshot](https://example.com/image.png) Fix the rendering issue.",
+            "Fix the rendering issue.",
         ),
 
         # Test 9: Remove checkbox and list formatting.
