@@ -3,7 +3,6 @@
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
 
 MODEL_NAME = "NTU-LYZ/CommitBART-unseg"
@@ -38,6 +37,44 @@ def load_model(device: str = "mps"):
     return model, tokenizer
 
 
+def _build_valid_token_mask(
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    tokenizer,
+) -> torch.Tensor:
+    """Identify actual message tokens, excluding structural tokens and padding."""
+
+    device = input_ids.device
+
+    registered_special_ids = torch.tensor(
+        tokenizer.all_special_ids,
+        dtype=input_ids.dtype,
+        device=device,
+    )
+
+    special_tokens_mask = torch.isin(
+        input_ids,
+        registered_special_ids,
+    )
+
+    msg_token_id = tokenizer.convert_tokens_to_ids(
+        MESSAGE_MARKER
+    )
+
+    if msg_token_id == tokenizer.unk_token_id:
+        raise RuntimeError(
+            f"{MESSAGE_MARKER} is not available in the tokenizer."
+        )
+
+    special_tokens_mask |= input_ids.eq(msg_token_id)
+
+    valid_tokens = (
+        attention_mask.bool() & ~special_tokens_mask
+    )
+
+    return valid_tokens
+
+
 def encode_texts(
     model,
     tokenizer,
@@ -45,7 +82,7 @@ def encode_texts(
     batch_size: int = 16,
     max_length: int = EXPECTED_MAX_SEQUENCE_LENGTH,
 ) -> np.ndarray:
-    """Generate normalized message embeddings using the CommitBART encoder."""
+    """Generate float32, L2-normalized message embeddings."""
 
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1.")
@@ -57,7 +94,10 @@ def encode_texts(
         raise TypeError("All input texts must be strings.")
 
     if not texts:
-        return np.empty((0, EXPECTED_DIMENSION), dtype=np.float32)
+        return np.empty(
+            (0, EXPECTED_DIMENSION),
+            dtype=np.float32,
+        )
 
     formatted_texts = [
         f"{MESSAGE_MARKER} {text}"
@@ -92,38 +132,32 @@ def encode_texts(
 
             token_embeddings = outputs.last_hidden_state
 
-            special_tokens_mask = torch.zeros_like(
-                encoded["attention_mask"]
-            )
-
-            special_tokens_mask[:, 0] = 1
-
-            msg_token_id = tokenizer.convert_tokens_to_ids(
-                MESSAGE_MARKER
-            )
-
-            special_tokens_mask |= (
-                encoded["input_ids"] == msg_token_id
-            ).long()
-
-            valid_tokens = (
-                encoded["attention_mask"]
-                * (1 - special_tokens_mask)
+            valid_tokens = _build_valid_token_mask(
+                encoded["input_ids"],
+                encoded["attention_mask"],
+                tokenizer,
             ).unsqueeze(-1)
 
-            summed = (token_embeddings * valid_tokens).sum(dim=1)
+            summed = (
+                token_embeddings * valid_tokens
+            ).sum(dim=1)
 
             counts = valid_tokens.sum(dim=1).clamp(min=1)
 
             pooled = summed / counts
 
-            embeddings_list.append(pooled.cpu().numpy())
+        # Convert to NumPy float32 before normalization.
+        embeddings = pooled.cpu().numpy().astype(np.float32)
 
-    embeddings = np.concatenate(embeddings_list, axis=0)
-    embeddings = embeddings.astype(np.float32)
+        # Perform L2 normalization in float32.
+        norms = np.linalg.norm(
+            embeddings,
+            axis=1,
+            keepdims=True,
+        )
 
-    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        embeddings = embeddings / np.maximum(norms, 1e-12)
 
-    embeddings = embeddings / np.maximum(norms, 1e-12)
+        embeddings_list.append(embeddings)
 
-    return embeddings
+    return np.concatenate(embeddings_list, axis=0)
