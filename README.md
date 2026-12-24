@@ -1,361 +1,304 @@
-# ApacheJIT Experiment 2 — Commit-Level Change Extraction
+# ApacheJIT — Multimodal Just-in-Time Software Defect Prediction
+
+> **Research status:** In progress. Dataset enrichment and commit-message preprocessing are complete; encoder selection, representation learning, predictive modeling, and evaluation remain ongoing or planned.
 
 ## Overview
 
-This project enriches the ApacheJIT dataset with commit-level source-code change information extracted from Git repositories.
+This repository supports an ongoing experiment in **commit-level (just-in-time) software defect prediction** using the ApacheJIT dataset. The goal is to investigate whether representations of different aspects of a software change—**numerical change metrics, natural-language commit messages, added code, and deleted code**—can improve the prediction of defect-inducing commits.
 
-The workflow:
-- Extracts added and deleted text lines from Git commit diffs.
-- Stores file-level and commit-level extraction checkpoints.
-- Combines the extracted line arrays with the original ApacheJIT dataset.
-- Calculates six additional commit-level features.
-- Validates extraction results and investigates differences between ApacheJIT's original LA/LD metrics and independently calculated Git line counts.
-- Exports the enriched dataset in Parquet and CSV formats, including a 150-row illustrative sample.
+The work is organized as a complete experimental pipeline, rather than solely as a dataset-enrichment project:
 
-## Dataset summary
+1. **Dataset enrichment:** Retrieve commit changes, extract added and deleted code lines, engineer additional numerical features, and validate the resulting data.
+2. **Data preprocessing and representation learning:** Clean and inspect each input modality; select and compare pretrained text/code encoders; generate embeddings; and investigate normalization, dimensionality reduction, and feature combinations.
+3. **Predictive model development:** Define data-partitioning and model-selection protocols, train baseline and candidate models, and compare single-modality and combined representations.
+4. **Software defect prediction and evaluation:** Predict the commit-level `buggy` label, evaluate generalization, and analyze the contribution of different representations and models.
 
-| Property | Value |
-|---|---:|
-| Projects | 15 |
-| Commits / dataset rows | 106,674 |
-| Dataset columns | 34 |
-| File-level extraction records | 678,000 |
-| Extracted added text lines | 20,156,256 |
-| Extracted deleted text lines | 8,181,768 |
+**Only the first stage and the commit-message cleaning substage are complete.** Encoder choices, model architectures, final evaluation protocol, and predictive results have not yet been finalized. The README will evolve as experimental decisions are made.
 
-## Project structure
+## Research objectives
+
+- Construct a validated commit-level dataset with complementary numerical, textual, and source-code information.
+- Investigate suitable pretrained encoders for commit messages and for added and deleted source code.
+- Compare alternative feature representations and combinations in defect prediction.
+- Evaluate predictive performance using a leakage-aware experimental protocol and appropriate classification metrics.
+- Document methodological decisions, limitations, and reproducible experimental artifacts.
+
+These are **research objectives**, not claims of achieved predictive improvements.
+
+## Experimental pipeline
 
 ```text
-apachejit_enrichment/
-├── inputs/
-│   └── apachejit_total_enriched.csv
-├── git_repos/
-│   └── <repository_name>.git
-├── outputs/
-│   ├── commit_extraction_status.parquet
-│   ├── commit_file_changes.parquet
-│   ├── commit_extraction_errors.csv
-│   ├── apachejit_enriched_v2.parquet
-│   ├── extraction_coverage.csv
-│   ├── unresolved_commit_extraction.csv
-│   ├── apachejit_enriched_v2.csv
-│   ├── apachejit_enriched_v2.zip
-│   ├── samples/
-│   │   └── apachejit_enriched_v2_sample_150.csv
-│   └── investigation/
-│       ├── investigation_report.xlsx
-│       ├── baseline_long_messages.csv
-│       └── baseline_long_messages.txt
-├── notebooks/
-│   └── ApacheJIT_Dataset_Completion.ipynb
-├── investigation/
-│   └── long_commit_messages_investigation.py
-├── experiment/
-│   ├── extract_la_ld_code.py
-│   ├── preprocess_commit_messages.py
-│   └── encode_commit_messages.py
-└── README.md
+ApacheJIT source dataset + corresponding Git repositories
+                         |
+                         v
+1. DATASET ENRICHMENT                                   [COMPLETED]
+   - Repository acquisition and commit lookup
+   - Added/deleted source-code line extraction
+   - Commit- and file-level extraction checkpoints
+   - Six derived numerical features
+   - Data integration, investigation, and validation
+                         |
+                         v
+2. PREPROCESSING AND REPRESENTATION LEARNING            [IN PROGRESS]
+   +-------------------+-------------------+-------------------+
+   | Numerical metrics | Commit messages   | Source-code       |
+   |                   |                   | changes           |
+   | Inspect / prepare | Rule-based clean  | Added lines (LA)  |
+   | Transform / scale | [COMPLETED]       | Deleted lines(LD) |
+   |                   | Select text       | Select code       |
+   |                   | encoder           | encoder(s)        |
+   |                   | Generate vectors  | Generate vectors  |
+   +-------------------+-------------------+-------------------+
+                         |
+   - Embedding normalization and representation comparison
+   - Dimensionality reduction and feature combinations
+                         |
+                         v
+3. PREDICTIVE MODEL DEVELOPMENT                          [PLANNED]
+   - Experimental design and leakage-aware splitting
+   - Baseline and candidate models
+   - Model training, tuning, and feature/fusion comparisons
+                         |
+                         v
+4. DEFECT PREDICTION AND EVALUATION                      [PLANNED]
+   - Commit-level buggy / non-buggy predictions
+   - Predictive performance and generalization analysis
+   - Ablation, model comparison, and interpretation
 ```
 
-The experiment and investigation scripts resolve paths from the project root, not from their own subdirectories. The `inputs/` directory must contain the original enriched dataset. Extraction modes also require the corresponding bare Git repositories under `git_repos/`.
+The diagram is conceptual: **data splitting must precede fitting data-dependent preprocessing**, such as scalers or dimensionality-reduction models, on evaluation data. The exact partitioning and cross-project evaluation strategy are experimental decisions to document before model training.
 
-## Requirements and setup
+## Dataset and input modalities
 
-- Python 3.10 or later
-- Git
-- pandas
-- NumPy
-- PyArrow
-- openpyxl
+The current enriched dataset contains **106,674 commits from 15 projects**. There are 34 enriched/source columns; the completed message-cleaning step adds one new column, `commit_message_clean`, giving **35 columns** in the preprocessed dataset. The original `commit_message` is preserved.
 
-Activate the project virtual environment, then install the dependencies:
+| Input / label | Examples / columns | Role |
+|---|---|---|
+| Numerical software-change metrics | `la`, `ld`, `nf`, `ent`, `aexp` and derived features | Structured change characteristics |
+| Commit-message text | `commit_message`, `commit_message_clean` | Natural-language change intent and context |
+| Added source-code text | `added_lines` | Code introduced in a commit |
+| Deleted source-code text | `deleted_lines` | Code removed in a commit |
+| Prediction target | `buggy` | Commit-level defect label |
 
-```bash
-python -m pip install pandas numpy pyarrow openpyxl
-```
+Added and deleted code will be considered **separate representation channels**, even when the same code-encoder family is investigated for both. No selected encoder or representation dimension is claimed at this stage.
 
-Check the installed versions:
+### Completed dataset enrichment
 
-```bash
-python --version
-python -m pip show pandas numpy pyarrow openpyxl
-git --version
-```
+The enrichment workflow extracts source-code changes from Git, stores extraction checkpoints, and creates six numerical features:
 
-## Running the extraction workflow
-
-Run commands from the project directory, with the virtual environment activated.
-
-### 1. Finalize the enriched Parquet dataset
-
-```bash
-python experiment/extract_la_ld_code.py --finalize-only
-```
-
-Builds the final enriched Parquet dataset using:
-- The original Experiment 1 CSV.
-- The existing commit-level extraction checkpoint.
-- The existing file-level extraction checkpoint.
-
-This mode does **not** run Git or repeat extraction. It validates the checkpoint counts, aggregates the file-level line arrays by commit, and writes the final Parquet dataset.
-
-Existing final outputs and reports are preserved rather than overwritten.
-
-### 2. Run the investigation and generate the Excel report
-
-```bash
-python experiment/extract_la_ld_code.py --investigate
-```
-
-Performs dataset-level checks and independently recomputes Git diffs for two manually audited Apache Hive commits. It generates:
-
-`outputs/investigation/investigation_report.xlsx`
-
-This mode requires the final Parquet dataset and the local Apache Hive bare repository.
-
-**Note:** The Excel report is written using `openpyxl` and is regenerated when this mode is run.
-
-### 3. Export the full dataset as CSV
-
-```bash
-python experiment/extract_la_ld_code.py --create-csv
-```
-
-Creates:
-
-`outputs/apachejit_enriched_v2.csv`
-
-The `added_lines` and `deleted_lines` columns are serialized as JSON arrays within CSV cells. This preserves the individual line strings, including blank lines, in a format that can be parsed later.
-
-### 4. Create the 150-row sample
-
-```bash
-python experiment/extract_la_ld_code.py --create-sample
-```
-
-Creates:
-
-`outputs/samples/apachejit_enriched_v2_sample_150.csv`
-
-The sample contains:
-- 10 commits from each of the 15 projects.
-- 150 rows in total.
-- Deterministic sampling using `random_state=42`.
-
-This is an illustrative, equally allocated project sample. It is **not statistically representative of the full dataset's project distribution**.
-
-### 5. Package the full CSV into a ZIP archive
-
-```bash
-python experiment/extract_la_ld_code.py --create-csv-zip
-```
-
-Creates:
-
-`outputs/apachejit_enriched_v2.zip`
-
-If the full CSV does not exist, the script creates it first. The ZIP archive contains the full CSV dataset.
-
-### 6. Run a small extraction test
-
-```bash
-python experiment/extract_la_ld_code.py --test --limit 10
-```
-
-Processes at most 10 eligible commits. The limit can be changed:
-
-```bash
-python experiment/extract_la_ld_code.py --test --limit 25
-```
-
-**Important:** Test mode uses Git and updates the extraction checkpoints. It is not a read-only validation command.
-
-### 7. Run full extraction
-
-```bash
-python experiment/extract_la_ld_code.py --run-full
-```
-
-Processes all eligible commits using the local bare repositories. Extraction is checkpointed in batches of 100 commits, and failed commits can be retried up to three attempts.
-
-After extraction, run finalization separately:
-
-```bash
-python experiment/extract_la_ld_code.py --finalize-only
-```
-
-## Command-line options
-
-The script accepts one workflow mode per execution:
-
-| Argument | Purpose |
-|---|---|
-| `--finalize-only` | Build the final Parquet dataset from existing checkpoints without running Git. |
-| `--investigate` | Run dataset checks and generate the Excel investigation report. |
-| `--create-csv` | Export the full enriched dataset to CSV. |
-| `--create-sample` | Generate the deterministic 150-row sample. |
-| `--create-csv-zip` | Package the full CSV into a ZIP archive, creating the CSV if necessary. |
-| `--test` | Run a limited extraction test using Git. |
-| `--limit N` | Set the maximum number of commits processed in test mode; default is 10. |
-| `--run-full` | Run extraction for all eligible commits. |
-| `--base-dir PATH` | Specify a project directory containing `inputs/`, `outputs/`, and `git_repos/`. |
-
-Example using a different project directory:
-
-```bash
-python experiment/extract_la_ld_code.py --finalize-only --base-dir "/path/to/apachejit_enrichment"
-```
-
-The workflow modes are mutually exclusive. Run each required operation as a separate command.
-
-## Commit-message preprocessing
-
-Run the existing preprocessing self-tests and generate the full and 150-row sample outputs:
-
-```bash
-python experiment/preprocess_commit_messages.py
-```
-
-The source `commit_message` column is preserved. The processed datasets contain exactly one cleaned-message column, `commit_message_clean`, generated directly from the original message. Any prior intermediate columns such as `commit_message_clean_v2` or `commit_message_clean_v3` are omitted from the final outputs.
-
-The final cleaner replaces recognized issue identifiers with `[ISSUE]`, email
-addresses with `[EMAIL]`, and URLs with `[URL]`; it removes metadata trailers
-and recognized non-prose blocks. Inline technical content is preserved by default;
-only clearly procedural commands and obvious implementation statements are
-removed, while simple non-configuration assignments may be reduced to their
-identifier.
-
-Complete Markdown image expressions and associated image-reference definitions
-are removed before URL replacement; ordinary Markdown links retain their visible
-text and existing `[URL]` behavior. Complete-line Signed-off attribution
-variations found in ApacheJIT are removed conservatively. Ambiguous prose such
-as `patch by` or `reviewed by` is preserved and can be reviewed with the
-read-only attribution investigation.
-
-Image cleanup also removes observed clickable Markdown images and embedded HTML
-`<img>` tags, including image-only links. A literal tag inside a single-backtick
-technical example is retained and its URL follows the usual `[URL]` rule. These
-are targeted syntax rules, not a general Markdown or HTML parser. In the
-pre-regeneration audit, 66 HTML tags occurred across 31 messages; in-memory
-validation removed 65 embedded tags and retained one technical example.
-Template instructions are checked after Markdown bullet cleanup, and punctuation
-normalization no longer joins adjacent lines. The URL investigation checks its
-stage replay against the current cleaner separately from comparing the cleaner
-with the saved dataset; the saved dataset remains from the previous run until
-regeneration.
-
-The regenerated Parquet dataset has 106,674 rows and 72 empty cleaned messages.
-Its 34 source columns and original messages are unchanged; it adds only
-`commit_message_clean`, and `(project, commit_id)` has no missing or duplicate
-keys. The final URL audit found zero recognized raw URLs, 4,792 `[URL]`
-occurrences, zero replay or saved-dataset mismatches, and zero cases requiring
-manual review. Ten URL disappearances are explicitly attributed to embedded
-HTML-image removal. The sole remaining recognized `<img>` tag is the retained
-backticked technical example; ambiguous attribution expressions remain outside
-the automatic cleaning rules.
-
-The final cleaned outputs are:
-
-- `outputs/apachejit_commit_messages_preprocessed.parquet`
-- `outputs/apachejit_commit_messages_preprocessed.csv`
-- `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv`
-
-## Long-message investigation
-
-After preprocessing, run the existing baseline investigation:
-
-```bash
-uv run python investigation/long_commit_messages_investigation.py
-```
-
-It reads `outputs/apachejit_commit_messages_preprocessed.parquet` and writes `baseline_long_messages.csv` and `baseline_long_messages.txt` under `outputs/investigation/`. If the Parquet artifact is unavailable to the local PyArrow version, the paired CSV output is used instead.
-
-To compare original and cleaned message lengths, run:
-
-```bash
-uv run python investigation/compare_commit_message_cleaning.py
-```
-
-The comparison report is written to `outputs/investigation/long_message_before_after_comparison.csv`.
-
-To audit attribution-like expressions without changing the dataset or cleaner
-outputs, run:
-
-```bash
-uv run python investigation/attribution_metadata_investigation.py
-```
-
-The audit writes `attribution_metadata_investigation.csv` and
-`attribution_metadata_investigation.txt` under `outputs/investigation/`.
-
-## Extraction methodology
-
-### Commit comparison
-
-- Commits with parents are compared against their **first parent**.
-- Root commits are compared against the empty Git tree.
-- Git diff options:
-  - `--no-ext-diff`
-  - `--no-color`
-  - `--unified=0`
-  - `--find-renames`
-  - `--no-textconv`
-
-The parser extracts added and deleted text lines from diff hunks. Binary changes are identified separately and excluded from text-line totals. Blank lines are preserved.
-
-### Checkpoints
-
-The extraction process maintains two primary Parquet checkpoints:
-
-- `commit_extraction_status.parquet`: one commit-level extraction outcome, including status and line counts.
-- `commit_file_changes.parquet`: file-level extraction results, including paths and added/deleted line arrays.
-
-These checkpoints allow extraction to resume without repeating commits already marked successful.
-
-### Derived features
-
-Six additional features are calculated from the original ApacheJIT metrics:
-
-| Feature | Formula |
+| Derived feature | Formula |
 |---|---|
 | `total_lines_changed` | `la + ld` |
 | `net_change` | `la - ld` |
 | `change_ratio` | `la / (ld + 1)` |
 | `change_intensity` | `log1p(la + ld)` |
 | `files_per_directory` | `nf / (nd + 1)` |
-| `changes_per_file` | `(la + ld) / nf` |
+| `changes_per_file` | `(la + ld) / nf`; missing when `nf == 0` |
 
-When `nf` is zero, `changes_per_file` is undefined and remains missing.
+| Enrichment validation property | Recorded result |
+|---|---:|
+| Commits / successful extraction outcomes | 106,674 |
+| Projects | 15 |
+| File-level extraction records | 678,000 |
+| Extracted added text lines | 20,156,256 |
+| Extracted deleted text lines | 8,181,768 |
+| Unresolved extraction outcomes | 0 |
 
-## Validation and interpretation
+Git changes are compared against the **first parent**, with root commits compared against the empty Git tree. Text-line extraction uses `--no-ext-diff --no-color --unified=0 --find-renames --no-textconv`; binary changes are handled separately and blank lines preserved.
 
-The final dataset contains 106,674 rows across 15 projects, with no duplicate `(project, commit_id)` keys. The extraction checkpoint validation recorded 106,674 successful commit outcomes, zero unresolved outcomes, and 678,000 file-level records.
+Two Apache Hive commits were manually checked against independently recomputed Git diffs. Their extracted text-line arrays matched, but ApacheJIT's original `la`/`ld` metrics did not match these independently calculated line counts. Original `la` and `ld` values were retained; the original metric-generation methodology is not established by that limited audit.
 
-Two Apache Hive commits were manually compared against fresh Git first-parent diffs. For both examples, the extracted added/deleted line arrays matched the independently recomputed Git text-line counts.
+### Completed commit-message preprocessing
 
-However, ApacheJIT's original `la` and `ld` values differ from those Git-derived counts in these examples. The original ApacheJIT values are preserved in the enriched dataset. The investigation does not establish how ApacheJIT originally calculated those metrics; the discrepancy is therefore treated as an unresolved methodological difference.
+The conservative, deterministic cleaner removes recognized metadata, non-prose material, template noise, and presentation markup while preserving technical context by default. It:
 
-The two-commit manual audit is a limited validation and should not be interpreted as independent manual verification of every commit in the dataset.
+- Replaces retained recognized URLs, email addresses, and Jira-style issue identifiers with `[URL]`, `[EMAIL]`, and `[ISSUE]`.
+- Removes recognized Signed-off/other metadata trailers, fenced code, identifiable non-prose blocks, squashed history, embedded images, and template instructions.
+- Preserves useful inline technical references, developer-written explanations, and ambiguous attribution prose rather than applying broad semantic deletions.
+- Preserves the original message and all source columns; cleaned-empty messages remain in the dataset.
 
-## Main deliverables
+| Final message-cleaning validation | Recorded result |
+|---|---:|
+| Dataset rows | 106,674 |
+| Original columns retained | 34 |
+| Added cleaned-message columns | 1 |
+| Empty cleaned messages | 72 |
+| Original URL-containing messages | 37,658 |
+| Original recognized URL occurrences | 40,951 |
+| Final `[URL]` occurrences | 4,792 |
+| Recognized residual raw URLs | 0 |
+| Stage-replay mismatches | 0 |
+| Cleaner-versus-saved-dataset mismatches | 0 |
+| URL disappearance cases requiring manual review | 0 |
 
-- `outputs/apachejit_enriched_v2.parquet` — full enriched dataset in Parquet format.
-- `outputs/apachejit_enriched_v2.csv` — full enriched dataset in CSV format.
-- `outputs/apachejit_enriched_v2.zip` — ZIP archive containing the full CSV.
-- `outputs/samples/apachejit_enriched_v2_sample_150.csv` — illustrative 150-row sample.
-- `outputs/investigation/investigation_report.xlsx` — dataset investigation and two-commit Git comparison.
-- `outputs/investigation/baseline_long_messages.csv` and `baseline_long_messages.txt` — long-message investigation outputs.
-- `outputs/investigation/attribution_metadata_investigation.csv` and `.txt` — read-only attribution audit outputs.
-- `outputs/apachejit_commit_messages_preprocessed.parquet` and `.csv` — preprocessed full dataset with `commit_message_clean`.
-- `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv` — preprocessed 150-row sample.
-- `outputs/commit_extraction_status.parquet` and `outputs/commit_file_changes.parquet` — extraction checkpoints.
-- `experiment/extract_la_ld_code.py` — extraction, finalization, investigation, and export script.
-- `experiment/preprocess_commit_messages.py` — commit-message preprocessing script.
-- `investigation/long_commit_messages_investigation.py` — baseline long-message investigation script.
-- `investigation/attribution_metadata_investigation.py` — read-only attribution metadata investigation script.
+The stage-aware URL audit explains why URLs in removed metadata, code, images, or URL-only messages may disappear without leaving a `[URL]` placeholder. These figures are **rule-compliance and integrity results**, not evidence that all possible textual noise has been removed or that preprocessing improves model performance.
 
-## Reproducibility note
+Detailed cleaning decisions, examples, accepted limitations, and distribution analyses belong in a separate stage-specific methodology record. The read-only attribution investigation and URL audit support that record.
 
-For a complete reproduction from the supplied input data and local Git repositories, run the extraction workflow first, followed by finalization, investigation, and the desired export commands.
+## Project status and next milestones
 
-For reproducing the already completed final dataset from existing checkpoints, use `--finalize-only`; this does not rerun Git extraction.
+| Stage | Work item | Status |
+|---|---|---|
+| Enrichment | Commit code extraction, numerical features, integration, and validation | **Complete** |
+| Preprocessing | Commit-message cleaning and targeted validation | **Complete** |
+| Representation | Commit-message encoder selection and embeddings | **Next** |
+| Representation | Added/deleted code preprocessing and encoder selection | Planned |
+| Representation | Code embeddings, normalization, dimensionality reduction | Planned |
+| Modeling | Experimental splitting, baselines, models, tuning, feature fusion | Planned |
+| Evaluation | Defect prediction metrics, comparisons, ablations, interpretation | Planned |
+
+Numerical-feature preprocessing requirements and other representation decisions will be recorded as they are finalized. Do not interpret “planned” items as implemented.
+
+## Repository structure
+
+The repository is **currently named** `apachejit_enrichment`. The proposed research-level title does not require renaming its directory, GitHub remote, or existing file paths.
+
+```text
+apachejit_enrichment/
+├── inputs/                         # Original ApacheJIT input
+├── git_repos/                       # Local bare Git repositories (when present)
+├── experiment/
+│   ├── extract_la_ld_code.py       # Enrichment/extraction workflow
+│   ├── preprocess_commit_messages.py
+│   └── encode_commit_messages.py   # Encoder-related experimentation
+├── investigation/
+│   ├── long_commit_messages_investigation.py
+│   ├── compare_commit_message_cleaning.py
+│   ├── attribution_metadata_investigation.py
+│   └── investigate_url_cleaning.py
+├── notebooks/
+│   └── ApacheJIT_Dataset_Completion.ipynb
+├── tests/
+│   ├── test_preprocess_commit_messages.py
+│   └── test_url_audit_classification.py
+├── outputs/
+│   ├── apachejit_enriched_v2.parquet
+│   ├── apachejit_enriched_v2.csv
+│   ├── apachejit_enriched_v2.zip
+│   ├── apachejit_commit_messages_preprocessed.parquet
+│   ├── apachejit_commit_messages_preprocessed.csv
+│   ├── commit_extraction_status.parquet
+│   ├── commit_file_changes.parquet
+│   ├── samples/
+│   └── investigation/
+└── README.md
+```
+
+This is a **selected structure**, not an exhaustive directory listing. Investigation outputs may include audit reports, CSV classifications, samples, and validation files. Planned `docs/` files listed below will be added when their corresponding methodology records are prepared.
+
+## Environment and setup
+
+The completed extraction and preprocessing workflows require Python 3.10+, Git, pandas, NumPy, PyArrow, and openpyxl. Run regression tests with pytest. Model-specific dependencies for later experiments will be documented separately.
+
+From the project root, use the existing virtual environment or `uv`:
+
+```bash
+python -m pip install pandas numpy pyarrow openpyxl pytest
+python --version
+git --version
+```
+
+### Enrichment commands
+
+Run **one extraction mode at a time**:
+
+| Command | Purpose |
+|---|---|
+| `python experiment/extract_la_ld_code.py --finalize-only` | Build the enriched Parquet from existing checkpoints; does not rerun Git extraction |
+| `python experiment/extract_la_ld_code.py --investigate` | Generate the extraction investigation report |
+| `python experiment/extract_la_ld_code.py --create-csv` | Export the enriched CSV |
+| `python experiment/extract_la_ld_code.py --create-sample` | Generate the deterministic 150-row, 10-per-project illustrative sample |
+| `python experiment/extract_la_ld_code.py --create-csv-zip` | Package the full CSV |
+| `python experiment/extract_la_ld_code.py --test --limit 10` | Process a limited set of eligible commits **and update checkpoints** |
+| `python experiment/extract_la_ld_code.py --run-full` | Run eligible extraction with checkpointing |
+
+Extraction requires the appropriate input CSV, checkpoints, and—when accessing Git—the local bare repositories under `git_repos/`. `--base-dir PATH` can specify a different project root. The extraction test is **not read-only**.
+
+### Completed message-preprocessing commands
+
+Generate the finalized cleaned-message outputs:
+
+```bash
+uv run python experiment/preprocess_commit_messages.py
+```
+
+Run the read-only, stage-aware URL audit and attribution investigation:
+
+```bash
+uv run python investigation/investigate_url_cleaning.py
+uv run python investigation/attribution_metadata_investigation.py
+```
+
+Run before-and-after and long-message investigations:
+
+```bash
+uv run python investigation/compare_commit_message_cleaning.py
+uv run python investigation/long_commit_messages_investigation.py
+```
+
+Run focused regression tests:
+
+```bash
+uv run python -m pytest tests/test_preprocess_commit_messages.py tests/test_url_audit_classification.py -q
+```
+
+Run the complete test suite:
+
+```bash
+uv run python -m pytest -q
+```
+
+Previously recorded validation included **68 cleaner self-tests**, **44 focused regression tests**, and **67 passing tests in the full suite**. These groups overlap and are not additive; the numbers are historical validation results, not a new GitHub CI execution.
+
+## Outputs and reproducibility
+
+| Artifact | Location | Purpose |
+|---|---|---|
+| Enriched full dataset | `outputs/apachejit_enriched_v2.parquet` | Numerical and extracted source-code data |
+| Cleaned-message full dataset | `outputs/apachejit_commit_messages_preprocessed.parquet` | Original data plus `commit_message_clean` |
+| CSV exports and 150-row samples | `outputs/` and `outputs/samples/` | Interoperability and inspection |
+| Extraction checkpoints | `outputs/commit_extraction_status.parquet`, `outputs/commit_file_changes.parquet` | Resume and validate extraction |
+| Extraction investigation | `outputs/investigation/investigation_report.xlsx` | Coverage and manual Git comparison |
+| URL audit | `outputs/investigation/url_cleaning_audit_report.txt` | URL coverage, stage attribution, replay and saved-output checks |
+| Attribution investigation | `outputs/investigation/attribution_metadata_investigation.csv` and `.txt` | Review ambiguous attribution-like expressions |
+| Message length comparisons | `outputs/investigation/long_message_before_after_comparison.csv` | Before/after analysis |
+
+The enriched and cleaned datasets are separate, and the original `commit_message` is retained. The completed cleaning pipeline can be rerun from the enriched dataset without repeating Git extraction.
+
+As experiments proceed, record dataset versions, encoder checkpoints, preprocessing fitted on training data, random seeds, split definitions, model configurations, and evaluation results. Avoid fitting learned transformations on held-out evaluation partitions.
+
+## Evaluation approach
+
+The exact experimental design has **not yet been finalized**. Candidate analyses include comparisons of numerical-only, commit-message-only, added-code-only, deleted-code-only, and combined representations, together with ablation studies.
+
+Possible classification measures include precision, recall, F1, MCC, and ranking measures appropriate to the label distribution. Final metrics, aggregation, data-splitting strategy, hyperparameter selection, and cross-project transfer settings will be specified before the modeling results are reported.
+
+No predictive-performance claims are made in this README.
+
+## Limitations and open decisions
+
+- **Original metric discrepancies:** The source ApacheJIT `la` and `ld` values need not equal independently extracted Git text-line counts; a limited two-commit audit does not resolve the methodological difference.
+- **Conservative cleaning:** Ambiguous attribution and technical prose may be retained to avoid destroying potentially useful information. Regex-based rules do not cover every possible URL, identifier, Markdown, HTML, or code structure.
+- **Empty cleaned messages:** 72 cleaned messages are empty, but their dataset rows remain intact.
+- **Limited qualitative validation:** Automated consistency checks verify defined rules; they do not establish semantic correctness for every commit message.
+- **Open research choices:** Encoder selection, source-code representations, dimensionality reduction, model fusion, evaluation splits, and final model performance remain to be determined.
+
+## Detailed methodology documentation
+
+To keep this README representative of the **whole experiment**, detailed stage-level decision records will live under `docs/` as they are prepared:
+
+| Planned document | Scope |
+|---|---|
+| `docs/DATASET_ENRICHMENT.md` | Git extraction, derived features, checks, and limitations |
+| `docs/COMMIT_MESSAGE_PREPROCESSING.md` | Cleaning rules, example transformations, attribution/URL investigations, before-and-after distributions, and validation |
+| `docs/REPRESENTATION_LEARNING.md` | Encoder candidates, selection criteria, tokenization, embeddings, normalization, and reduction |
+| `docs/EXPERIMENTAL_DESIGN.md` | Splits, baselines, candidate models, tuning, fusion, and evaluation protocol |
+| `docs/RESULTS.md` | Experimental findings, comparisons, ablations, and interpretation |
+
+These filenames describe the intended documentation organization; they are not links to files that have already been created.
+
+## Development note
+
+This repository is an evolving research experiment. Sections describing **completed work** are based on the current dataset and recorded validations; sections describing **planned work** should be updated when designs are selected and results become available.
+
+The README is the project-level entry point. Detailed scientific justifications, examples, investigation statistics, and research-paper methodology belong in the relevant stage-specific documentation.
