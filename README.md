@@ -290,12 +290,12 @@ To keep this README representative of the **whole experiment**, detailed stage-l
 | Planned document | Scope |
 |---|---|
 | `docs/DATASET_ENRICHMENT.md` | Git extraction, derived features, checks, and limitations |
-| `docs/COMMIT_MESSAGE_PREPROCESSING.md` | Cleaning rules, example transformations, attribution/URL investigations, before-and-after distributions, and validation |
+| [Commit-message preprocessing](docs/commit_message_preprocessing.md) | Cleaning decisions, tested examples, limitations, attribution/URL audits, and validation (completed methodology record; length distributions pending) |
 | `docs/REPRESENTATION_LEARNING.md` | Encoder candidates, selection criteria, tokenization, embeddings, normalization, and reduction |
 | `docs/EXPERIMENTAL_DESIGN.md` | Splits, baselines, candidate models, tuning, fusion, and evaluation protocol |
 | `docs/RESULTS.md` | Experimental findings, comparisons, ablations, and interpretation |
 
-These filenames describe the intended documentation organization; they are not links to files that have already been created.
+The commit-message preprocessing record is now available. The remaining filenames describe planned documentation and will be linked when their records are created.
 
 ## Development note
 
