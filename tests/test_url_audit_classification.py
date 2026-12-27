@@ -26,3 +26,13 @@ def test_replay_uses_production_issue_recognition_after_urls():
     assert trace["replayed_cleaned"] == trace["expected_cleaned"] == (
         "[UTF-8] [ISSUE] Fix hadoop-1 build on hadoop-3.0. See [URL]"
     )
+
+
+def test_replay_of_refined_tracker_policy():
+    trace = trace_cleaning_stages(
+        "[TEZ-2004] Support Tez-0.5 RC with JDK-8232167. See https://example.com/ARROW-2141",
+        cleaner,
+    )
+    assert trace["replayed_cleaned"] == trace["expected_cleaned"] == (
+        "[ISSUE] Support Tez-0.5 RC with JDK-8232167. See [URL]"
+    )

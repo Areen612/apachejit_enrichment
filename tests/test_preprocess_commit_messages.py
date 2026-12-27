@@ -5,6 +5,7 @@ import pytest
 
 from experiment.preprocess_commit_messages import (
     CLEAN_COLUMN,
+    ISSUE_PREFIXES,
     MESSAGE_COLUMN,
     preprocess_dataframe,
     clean_commit_message,
@@ -53,6 +54,66 @@ def test_issue_ids_are_replaced_through_complete_pipeline(original, expected):
 def test_validated_issue_references(identifier):
     assert clean_commit_message(identifier) == "[ISSUE]"
     assert clean_commit_message(f"See [ {identifier} ].") == "See [ISSUE]."
+
+
+def test_approved_prefix_count():
+    assert len(ISSUE_PREFIXES) == len(set(ISSUE_PREFIXES)) == 37
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "TEZ-2004", "CALCITE-3169", "CALCITE-3170", "ARROW-2141", "THRIFT-144",
+        "SUBMARINE-45", "AVRO-1126", "ZK-2757", "SLIDER-875", "ACTIVEMQ-2085",
+        "HCATALOG-627", "ARIES-1544", "SMX4-417", "CXF-5449", "ORC-540", "SSHD-268",
+    ],
+)
+def test_phase_two_tracker_references(identifier):
+    # Observed IDs with synthetic case and bracket variants.
+    for variant in (identifier, identifier.lower(), identifier.capitalize()):
+        assert clean_commit_message(variant) == "[ISSUE]"
+        assert clean_commit_message(f"[{variant}] Fix") == "[ISSUE] Fix"
+
+
+@pytest.mark.parametrize(
+    ("issue", "description"),
+    [
+        ("HIVE-6988", ": Hive changes for tez-0.5.x compatibility (Gopal V via Gunther Hagleitner)"),
+        ("HIVE-7808", ": Changes to work against Tez-0.5 RC (Siddharth Seth via Gunther Hagleitner)"),
+        ("HIVE-13433", ". Fixes for additional incompatible changes in tez-0.8.3. "
+                       "(Siddharth Seth, reviewed by Prasanth Jayachandran)"),
+    ],
+)
+def test_observed_tez_version_contexts(issue, description):
+    assert clean_commit_message(issue + description) == "[ISSUE]" + description
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        ("TEZ-7", "[ISSUE]"),
+        ("tez-0.8.3", "tez-0.8.3"),
+        ("TEZ-2004. Fix execution failure", "[ISSUE]. Fix execution failure"),
+        ("[TEZ-7] Test Tez-0.5 RC and tez-0.8.3", "[ISSUE] Test Tez-0.5 RC and tez-0.8.3"),
+        ("Fix JAVA-605 in SPARK-123", "Fix JAVA-605 in [ISSUE]"),
+        ("HIVE-20383 addresses BUG-108021 and BUG-108287", "[ISSUE] addresses BUG-108021 and BUG-108287"),
+        ("CALCITE-3169 Fix compatibility with java-8", "[ISSUE] Fix compatibility with java-8"),
+        ("TEZ-2004 Fix UTF-8 handling", "[ISSUE] Fix UTF-8 handling"),
+        ("YARN-5538. Apply SLIDER-875 to yarn-native-services.",
+         "[ISSUE]. Apply [ISSUE] to yarn-native-services."),
+    ],
+)
+def test_refined_issue_boundaries_and_mixed_content(original, expected):
+    assert clean_commit_message(original) == expected
+
+
+@pytest.mark.parametrize("identifier", [
+    "JAVA-605", "java-8", "java-9", "BUG-108021", "BUG-108287", "JIRA-1266",
+    "MR-187", "MR-279", "JDK-8232167", "jdk-11", "KIP-19", "FLIP-6", "IEP-12", "T-7",
+])
+def test_excluded_prefixes_in_prose_and_brackets(identifier):
+    message = f"See {identifier} and [{identifier}]"
+    assert clean_commit_message(message) == message
 
 
 @pytest.mark.parametrize(

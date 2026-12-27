@@ -92,6 +92,9 @@ ISSUE_PREFIXES = (
     "SPARK", "KAFKA", "MAPREDUCE", "ZOOKEEPER", "HDDS",
     # Visible references corroborated by tracker links in the prefix review.
     "HTTPCLIENT", "MCOMPILER", "PARQUET", "SI",
+    # Additional trackers approved after reviewing the Phase 2 occurrences.
+    "TEZ", "CALCITE", "ARROW", "THRIFT", "SUBMARINE", "AVRO", "ZK",
+    "SLIDER", "ACTIVEMQ", "HCATALOG", "ARIES", "SMX4", "CXF", "ORC", "SSHD",
 )
 
 # Consume brackets only when they enclose a single ID. A numeric component
