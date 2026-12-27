@@ -36,3 +36,17 @@ def test_replay_of_refined_tracker_policy():
     assert trace["replayed_cleaned"] == trace["expected_cleaned"] == (
         "[ISSUE] Support Tez-0.5 RC with JDK-8232167. See [URL]"
     )
+
+
+def test_reference_link_url_is_represented_once_at_markdown_stage():
+    message = (
+        "[SPARK-2097][SQL] See [guide][ref] for dev@example.com.\n"
+        "[ref]: https://example.com/HIVE-123"
+    )
+    trace = trace_cleaning_stages(message, cleaner)
+    stages = dict(trace["stages"])
+    assert stages["markdown_cleanup"] == "[SPARK-2097][SQL] See guide [URL] for dev@example.com."
+    assert stages["url_replacement"] == stages["markdown_cleanup"]
+    assert trace["replayed_cleaned"] == trace["expected_cleaned"] == (
+        "[ISSUE][SQL] See guide [URL] for [EMAIL]."
+    )

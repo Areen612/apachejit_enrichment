@@ -621,7 +621,7 @@ CLICKABLE_HTML_IMAGE_PATTERN = re.compile(
 
 MARKDOWN_REFERENCE_DEFINITION_PATTERN = re.compile(
     r"^\s*\[([^\]]+)\]:\s*"
-    r"(?:<[^>]+>|[^\s]+)"
+    r"(<[^>]+>|[^\s]+)"
     r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*$"
 )
 
@@ -630,7 +630,12 @@ def normalize_markdown_reference_label(label: str) -> str:
     """Normalize a Markdown reference label for case-insensitive matching."""
     return re.sub(r"\s+", " ", label.strip()).casefold()
 
-def clean_markdown_line(line: str) -> str:
+
+def clean_markdown_line(
+    line: str,
+    references: dict[str, bool] | None = None,
+    used_labels: set[str] | None = None,
+) -> str:
     """
     Remove Markdown presentation syntax from a single line.
 
@@ -735,10 +740,21 @@ def clean_markdown_line(line: str) -> str:
         line,
     )
 
-    # Remove reference-style link formatting.
+    # Adjacent component tags and array indices also look like reference
+    # links. Resolve only labels defined in this message.
+    def replace_reference_link(match):
+        label = normalize_markdown_reference_label(match.group(2) or match.group(1))
+        if not references or label not in references:
+            return match.group(0)
+        if used_labels is not None:
+            used_labels.add(label)
+        if references[label]:
+            return replace_markdown_link(match)
+        return match.group(1).strip()
+
     line = re.sub(
-        r"\[([^\]]+)\]\[[^\]]*\]",
-        r"\1",
+        r"\[([^\[\]]+)\]\[([^\[\]]*)\]",
+        replace_reference_link,
         line,
     )
 
@@ -796,18 +812,29 @@ def clean_markdown(text: str) -> str:
                 normalize_markdown_reference_label(label)
             )
 
-    cleaned_lines = []
-
-    for line in text.split("\n"):
+    # Collect definitions before resolving links so forward references work.
+    # The first definition wins. Keep unused definitions as ordinary text.
+    lines = text.split("\n")
+    references = {}
+    definitions = {}
+    for index, line in enumerate(lines):
         definition = MARKDOWN_REFERENCE_DEFINITION_PATTERN.match(line)
         if definition:
             label = normalize_markdown_reference_label(definition.group(1))
-            if label in image_reference_labels:
-                continue
+            if label:
+                destination = definition.group(2).removeprefix("<")
+                references.setdefault(label, bool(URL_PATTERN.match(destination)))
+                definitions[index] = label
 
-        cleaned_lines.append(clean_markdown_line(line))
-
-    return "\n".join(cleaned_lines)
+    used_labels = set()
+    cleaned_lines = [
+        clean_markdown_line(line, references, used_labels) for line in lines
+    ]
+    return "\n".join(
+        line for index, line in enumerate(cleaned_lines)
+        if definitions.get(index) not in used_labels
+        and definitions.get(index) not in image_reference_labels
+    )
 
 
 def remove_embedded_html_images(text: str) -> str:

@@ -373,6 +373,58 @@ def test_markdown_images_are_removed_without_url_placeholders(original, expected
 
 
 @pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        ("[SPARK-2097][SQL] UDF Support", "[ISSUE][SQL] UDF Support"),
+        ("[CAMEL-3295][CAMEL-3398] Fix injection in camel-blueprint",
+         "[ISSUE][ISSUE] Fix injection in camel-blueprint"),
+        ("[FLINK-13096][Deployment/YARN]Typo in Utils",
+         "[ISSUE][Deployment/YARN]Typo in Utils"),
+        ("[SQL][SPARK-123][API] Fix", "[SQL][ISSUE][API] Fix"),
+        ("add [get|set][row|key]cacheSavePeriod to JMX",
+         "add [get|set][row|key]cacheSavePeriod to JMX"),
+        ("new int[3][2]", "new int[3][2]"),
+        ("matrix[i][j][k] = table[row][column]", "matrix[i][j][k] = table[row][column]"),
+        ("See [guide][missing] and [guide][]", "See [guide][missing] and [guide][]"),
+        ("See [guide][ref]\n[ref]: not a valid definition",
+         "See [guide][ref]\n[ref]: not a valid definition"),
+        ("[SQL][API] Fix\n[unused]: https://example.com",
+         "[SQL][API] Fix\n[unused]: [URL]"),
+    ],
+)
+def test_unresolved_adjacent_brackets_preserve_content(original, expected):
+    assert clean_commit_message(original) == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        ("See the [migration guide][guide] for details.\n\n[guide]: https://example.com/migration",
+         "See the migration guide [URL] for details."),
+        ('[Guide]: <https://example.com/docs> "Title"\nSee [details][GUIDE].',
+         "See details [URL]."),
+        ("See [guide][ Ref  Label ] and [API][ref label].\n[REF LABEL]: https://example.com",
+         "See guide [URL] and API [URL]."),
+        ("[guide][]\n[guide]: https://example.com", "guide [URL]"),
+        ("See [https://example.com][guide].\n[guide]: https://example.com", "See [URL]."),
+        ("See [docs][ref].\n[ref]: docs/guide.md", "See docs."),
+        ("See [SPARK-2097][guide] or contact dev@example.com.\n[guide]: https://example.com/HIVE-123",
+         "See [ISSUE] [URL] or contact [EMAIL]."),
+        ("[guide]: https://example.com\nSee [migration][guide] and [inline](https://example.com).",
+         "See migration [URL] and inline [URL]."),
+        ("[IMG]: https://example.com/image.png\n![Screenshot][img] Fix rendering.",
+         "Fix rendering."),
+        ("See [docs][ref]\n![Screenshot][REF]\n[ref]: https://example.com",
+         "See docs [URL]"),
+        ("[SPARK-2097][SQL] See [docs][ref].\n[ref]: https://example.com",
+         "[ISSUE][SQL] See docs [URL]."),
+    ],
+)
+def test_defined_markdown_references(original, expected):
+    assert clean_commit_message(original) == expected
+
+
+@pytest.mark.parametrize(
     "original",
     [
         "See [guide](https://example.com) for details.",
