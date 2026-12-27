@@ -85,13 +85,33 @@ CLEAN_COLUMN = "commit_message_clean"
 # 2. REGULAR EXPRESSIONS
 # ==================================================
 
-# Match Apache Jira-style issue identifiers for placeholder replacement.
-# Examples:
-#   AMQ-4909
-#   GROOVY-41
-#   ZEPPELIN-3882
+# Cross-project references are common. Only use validated tracker prefixes.
+ISSUE_PREFIXES = (
+    "CAMEL", "HBASE", "HIVE", "CASSANDRA", "FLINK", "IGNITE",
+    "HDFS", "YARN", "HADOOP", "ZEPPELIN", "GG", "AMQ", "GROOVY",
+    "SPARK", "KAFKA", "MAPREDUCE", "ZOOKEEPER", "HDDS",
+    # Visible references corroborated by tracker links in the prefix review.
+    "HTTPCLIENT", "MCOMPILER", "PARQUET", "SI",
+)
+
+# Consume brackets only when they enclose a single ID. A numeric component
+# after a dot indicates a possible version or patch filename, unlike a full stop.
 ISSUE_PATTERN = re.compile(
-    r"\b[A-Z][A-Z0-9]+-\d+\b",
+    r"(?P<bracket>\[\s*)?"
+    rf"(?P<identifier>\b(?:{'|'.join(ISSUE_PREFIXES)})-\d+\b)(?!\.\d)"
+    r"(?(bracket)\s*\])",
+    re.IGNORECASE,
+)
+
+# Only protect Hadoop major-version shorthand with local software context.
+HADOOP_VERSION_BEFORE = re.compile(
+    r"\b(?:compat(?:ibility)? with|(?:compile|compilation) (?:with|against)|"
+    r"(?:builds?|failure|failed|jobs|\w+\(\)) on|(?:broken|hangs) with|itests for|"
+    r"profiles? \(like|testing of both(?: hadoop-1 and)?)[ \t]+\Z",
+    re.IGNORECASE,
+)
+HADOOP_VERSION_AFTER = re.compile(
+    r"(?:[ \t]+(?:build|profile|support|compatibility|test failures)|\s+removal)\b",
     re.IGNORECASE,
 )
 
@@ -1010,6 +1030,19 @@ def remove_empty_url_parentheses(text: str) -> str:
     return text
 
 
+def replace_issue_ids(text: str) -> str:
+    """Replace validated issue references after URL and email processing."""
+    def replace(match: re.Match[str]) -> str:
+        if match["identifier"].upper() in ("HADOOP-1", "HADOOP-2") and (
+            HADOOP_VERSION_BEFORE.search(text, 0, match.start())
+            or HADOOP_VERSION_AFTER.match(text, match.end())
+        ):
+            return match.group()
+        return ISSUE_PLACEHOLDER
+
+    return ISSUE_PATTERN.sub(replace, text)
+
+
 def clean_commit_message(value) -> str:
     """
     Produce a conservative, normalized commit-message representation.
@@ -1118,13 +1151,7 @@ def clean_commit_message(value) -> str:
     # Replace recognized issue identifiers while preserving punctuation,
     # whitespace, and the surrounding sentence structure. URLs have already
     # become [URL], so issue IDs inside URL destinations are not touched.
-    text = re.sub(
-        r"\[\s*[A-Z][A-Z0-9]+-\d+\s*\]",
-        ISSUE_PLACEHOLDER,
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = ISSUE_PATTERN.sub(ISSUE_PLACEHOLDER, text)
+    text = replace_issue_ids(text)
 
     text = re.sub(r"[ \t]+([,.;:!?])", r"\1", text)
 

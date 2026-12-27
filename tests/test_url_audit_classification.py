@@ -15,3 +15,14 @@ def test_html_image_disappearance_is_explained():
     assert classify_disappearance(
         message, trace["expected_cleaned"], trace["stages"]
     ) == ("html_image_removed_before_url_replacement", "html_image_removal")
+
+
+def test_replay_uses_production_issue_recognition_after_urls():
+    message = (
+        "[UTF-8] [SPARK-123] Fix hadoop-1 build on hadoop-3.0. "
+        "See https://example.com/HIVE-456"
+    )
+    trace = trace_cleaning_stages(message, cleaner)
+    assert trace["replayed_cleaned"] == trace["expected_cleaned"] == (
+        "[UTF-8] [ISSUE] Fix hadoop-1 build on hadoop-3.0. See [URL]"
+    )

@@ -14,7 +14,7 @@ from experiment.preprocess_commit_messages import (
 @pytest.mark.parametrize(
     ("original", "expected"),
     [
-        ("Fixes BUG-1234", "Fixes [ISSUE]"),
+        ("Fixes BUG-1234", "Fixes BUG-1234"),
         (
             "Resolves SPARK-6026 and HADOOP-123",
             "Resolves [ISSUE] and [ISSUE]",
@@ -38,6 +38,94 @@ from experiment.preprocess_commit_messages import (
 )
 def test_issue_ids_are_replaced_through_complete_pipeline(original, expected):
     assert clean_commit_message(original) == expected
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "CAMEL-10", "HBASE-4479", "HIVE-456", "cassandra-21", "FLINK-123",
+        "IGNITE-45", "HDFS-490", "YARN-6185", "hadoop-1509", "ZEPPELIN-533",
+        "GG-1", "AMQ-123", "GROOVY-7", "SpArK-123", "KAFKA-3051",
+        "MAPREDUCE-5531", "ZOOKEEPER-1220", "HDDS-10",
+        "HTTPCLIENT-1802", "MCOMPILER-224", "PARQUET-251", "SI-4775",
+    ],
+)
+def test_validated_issue_references(identifier):
+    assert clean_commit_message(identifier) == "[ISSUE]"
+    assert clean_commit_message(f"See [ {identifier} ].") == "See [ISSUE]."
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Change the default encoding of source file to UTF-8",
+        "Use UTF-8 as the default encoding",
+        "removed JavaDoc erroneously stating UTF-16 BOM will be written",
+        "ninja fix cassandra-stress pre-2.1.1 compatibility",
+        "Remove post-2.1 dead schema migrations and columns",
+        "Fix problems with missing files/dependencies with cdh-4 distribution.",
+        "Fix hadoop-3.0 profile compile",
+        "ignite-gg-8.0.2.ea2 fix query test",
+        "sp-25 minor",
+        "[hotfix] Improve Flip-6 component logging",
+        "Use ISO-8601, AES-256, SHA-256 and AMQP-1.0",
+        "Discuss KIP-19, FLIP-6 and IEP-12",
+        "Merge sprint-25-6.2.0 into gg-6.5.1-sp28-p1-qry_cache",
+        "cassandra-2.1 and ignite-gg-8.0.0.ea1",
+        "Apply HIVE-15212.17.patch",
+        "[UTF-8] [hadoop-3.0] [BUG-123] [H-5438] C-8789 UNKNOWN-42",
+        "Preserve [ISSUE], [EMAIL] and [URL]",
+        "Fix compat with hadoop-1 in mapreduce",
+        "Compile against Hadoop-1 profile",
+        "Call MiniMrShim.getConfiguration() on hadoop-2",
+        "Remove MiniLlapCluster from shim layer after hadoop-1\nremoval.",
+        "Use jdk-11 with httpclient-3.0.1",
+        "Hadoop-2 test failures related to quick stats",
+        "Allow testing of both hadoop-1 and hadoop-2 for precommits",
+    ],
+)
+def test_technical_and_uncertain_identifiers_are_preserved(message):
+    assert clean_commit_message(message) == message
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("HBASE-4479. Fix test failure", "[ISSUE]. Fix test failure"),
+        ("SPARK-123 Fix UTF-8 serialization", "[ISSUE] Fix UTF-8 serialization"),
+        ("[SPARK-123] Fix serialization for UTF-8", "[ISSUE] Fix serialization for UTF-8"),
+        ("Fix UTF-8 handling in HADOOP-1509", "Fix UTF-8 handling in [ISSUE]"),
+        ("Fix SPARK-123 and HIVE-456", "Fix [ISSUE] and [ISSUE]"),
+        (
+            "HADOOP-1509 Fix compatibility with hadoop-3.0",
+            "[ISSUE] Fix compatibility with hadoop-3.0",
+        ),
+        (
+            "HIVE-123 Fix ISO-8601 parsing and AES-256 configuration",
+            "[ISSUE] Fix ISO-8601 parsing and AES-256 configuration",
+        ),
+        (
+            "Fix UTF-16 handling. See https://example.com/SPARK-123",
+            "Fix UTF-16 handling. See [URL]",
+        ),
+        (
+            "Merge branch 'ignite-gg-8.0.2.ea2' into feature-SPARK-123-fix",
+            "Merge branch 'ignite-gg-8.0.2.ea2' into feature-[ISSUE]-fix",
+        ),
+        ("HIVE-8265: Build failure on hadoop-1", "[ISSUE]: Build failure on hadoop-1"),
+        (
+            "HIVE-8758: Fix hadoop-1 build [Spark Branch]",
+            "[ISSUE]: Fix hadoop-1 build [Spark Branch]",
+        ),
+        # Without a software cue the default single-digit issue policy applies.
+        ("See HADOOP-1 and HADOOP-2.", "See [ISSUE] and [ISSUE]."),
+        ("", ""),
+        (None, ""),
+        (pd.NA, ""),
+    ],
+)
+def test_issue_replacement_boundaries_and_context(message, expected):
+    assert clean_commit_message(message) == expected
 
 
 @pytest.mark.parametrize(

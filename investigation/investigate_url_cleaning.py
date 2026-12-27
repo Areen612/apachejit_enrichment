@@ -95,6 +95,7 @@ def load_cleaner():
         "remove_inline_code_snippets",
         "clean_markdown",
         "replace_urls_with_placeholder",
+        "replace_issue_ids",
         "remove_pr_template_prompts",
         "remove_placeholder_lines",
         "remove_empty_template_headings",
@@ -198,13 +199,7 @@ def trace_cleaning_stages(value: Any, cleaner) -> dict[str, Any]:
     text = re.sub(r"<\s*>", " ", text)
     record("empty_angle_bracket_cleanup")
 
-    text = re.sub(
-        r"\[\s*[A-Z][A-Z0-9]+-\d+\s*\]",
-        cleaner.ISSUE_PLACEHOLDER,
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = cleaner.ISSUE_PATTERN.sub(cleaner.ISSUE_PLACEHOLDER, text)
+    text = cleaner.replace_issue_ids(text)
     text = re.sub(r"[ \t]+([,.;:!?])", r"\1", text)
     record("issue_id_replacement")
 
