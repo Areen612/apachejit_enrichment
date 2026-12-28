@@ -112,9 +112,9 @@ Two Apache Hive commits were manually checked against independently recomputed G
 
 The conservative, deterministic cleaner removes recognized metadata, non-prose material, template noise, and presentation markup while preserving technical context by default. It:
 
-- Replaces retained recognized URLs, email addresses, and Jira-style issue identifiers with `[URL]`, `[EMAIL]`, and `[ISSUE]`.
+- Replaces retained URLs, email addresses, and validated issue identifiers with `[URL]`, `[EMAIL]`, and `[ISSUE]`; an explicit tracker-prefix allowlist and version safeguards reduce technical false positives.
 - Removes recognized Signed-off/other metadata trailers, fenced code, identifiable non-prose blocks, squashed history, embedded images, and template instructions.
-- Preserves useful inline technical references, developer-written explanations, and ambiguous attribution prose rather than applying broad semantic deletions.
+- Preserves useful inline technical references, developer-written explanations, unresolved adjacent Markdown brackets, and ambiguous attribution prose rather than applying broad semantic deletions.
 - Preserves the original message and all source columns; cleaned-empty messages remain in the dataset.
 
 | Final message-cleaning validation | Recorded result |
@@ -123,6 +123,12 @@ The conservative, deterministic cleaner removes recognized metadata, non-prose m
 | Original columns retained | 34 |
 | Added cleaned-message columns | 1 |
 | Empty cleaned messages | 72 |
+| Changed / unchanged message text | 89,814 / 16,860 |
+| Mean character length: original → cleaned | 158.904 → 101.558 |
+| Mean whitespace-word count: original → cleaned | 17.069 → 14.272 |
+| Total character / word reduction | 36.088% / 16.389% |
+| Final `[ISSUE]` occurrences | 77,226 |
+| Final `[EMAIL]` occurrences | 4,168 |
 | Original URL-containing messages | 37,658 |
 | Original recognized URL occurrences | 40,951 |
 | Final `[URL]` occurrences | 4,792 |
@@ -133,7 +139,7 @@ The conservative, deterministic cleaner removes recognized metadata, non-prose m
 
 The stage-aware URL audit explains why URLs in removed metadata, code, images, or URL-only messages may disappear without leaving a `[URL]` placeholder. These figures are **rule-compliance and integrity results**, not evidence that all possible textual noise has been removed or that preprocessing improves model performance.
 
-Detailed cleaning decisions, examples, accepted limitations, and distribution analyses belong in a separate stage-specific methodology record. The read-only attribution investigation and URL audit support that record.
+The final cleaning revision is `383ae7606fe159aea5ab9f51398d4a023a1181c0`. Dataset-wide comparisons verified the issue-recognition refinement and the targeted adjacent-bracket correction. The final message fingerprint matched the expected regenerated output, and the analysis was reproduced locally. See the [stage-specific methodology record](docs/COMMIT_MESSAGE_PREPROCESSING.md) for decisions, investigations, limitations, descriptive distributions and reproducibility.
 
 ## Project status and next milestones
 
@@ -236,6 +242,12 @@ uv run python investigation/compare_commit_message_cleaning.py
 uv run python investigation/long_commit_messages_investigation.py
 ```
 
+Generate final descriptive statistics and figures, and verify the CSV and sample message views against Parquet:
+
+```bash
+uv run python investigation/analyze_commit_messages.py --validate-exports
+```
+
 Run focused regression tests:
 
 ```bash
@@ -248,7 +260,7 @@ Run the complete test suite:
 uv run python -m pytest -q
 ```
 
-Previously recorded validation included **68 cleaner self-tests**, **44 focused regression tests**, and **67 passing tests in the full suite**. These groups overlap and are not additive; the numbers are historical validation results, not a new GitHub CI execution.
+Final recorded validation included **68/68 cleaner self-tests**, **168 preprocessing pytest tests**, **4 URL-audit pytest tests**, and **195 passing tests in the full suite**, with one existing PEFT warning. These groups overlap and are not additive; the numbers describe the recorded validation run, not a new GitHub CI execution.
 
 ## Outputs and reproducibility
 
@@ -256,12 +268,15 @@ Previously recorded validation included **68 cleaner self-tests**, **44 focused 
 |---|---|---|
 | Enriched full dataset | `outputs/apachejit_enriched_v2.parquet` | Numerical and extracted source-code data |
 | Cleaned-message full dataset | `outputs/apachejit_commit_messages_preprocessed.parquet` | Original data plus `commit_message_clean` |
-| CSV exports and 150-row samples | `outputs/` and `outputs/samples/` | Interoperability and inspection |
+| CSV exports and 150-row samples | `outputs/` and `outputs/samples/` | Presentation and inspection; not authoritative for nested code arrays |
 | Extraction checkpoints | `outputs/commit_extraction_status.parquet`, `outputs/commit_file_changes.parquet` | Resume and validate extraction |
 | Extraction investigation | `outputs/investigation/investigation_report.xlsx` | Coverage and manual Git comparison |
 | URL audit | `outputs/investigation/url_cleaning_audit_report.txt` | URL coverage, stage attribution, replay and saved-output checks |
 | Attribution investigation | `outputs/investigation/attribution_metadata_investigation.csv` and `.txt` | Review ambiguous attribution-like expressions |
-| Message length comparisons | `outputs/investigation/long_message_before_after_comparison.csv` | Before/after analysis |
+| Message length comparisons | `outputs/investigation/long_message_before_after_comparison.csv` | Earlier diagnostic comparison |
+| Final message statistics and figures | `outputs/investigation/final_commit_message_statistics/` | Reproducible descriptive tables, length distributions, PNG/PDF figures and message fingerprint |
+
+**Use Parquet for all subsequent computations.** The full CSV and 150-row sample were validated for keys, labels and original/cleaned message text against Parquet. However, CSV serialization truncates some nested added/deleted code arrays (4,854 affected commits in the format audit). Parquet retains their complete contents; the CSV is an inspection artifact, not a lossless alternative.
 
 The enriched and cleaned datasets are separate, and the original `commit_message` is retained. The completed cleaning pipeline can be rerun from the enriched dataset without repeating Git extraction.
 
@@ -290,7 +305,7 @@ To keep this README representative of the **whole experiment**, detailed stage-l
 | Planned document | Scope |
 |---|---|
 | `docs/DATASET_ENRICHMENT.md` | Git extraction, derived features, checks, and limitations |
-| [COMMIT_MESSAGE_PREPROCESSING.md](docs/COMMIT_MESSAGE_PREPROCESSING.md) | Cleaning decisions, tested examples, limitations, attribution/URL audits, and validation (completed methodology record; length distributions pending) |
+| [COMMIT_MESSAGE_PREPROCESSING.md](docs/COMMIT_MESSAGE_PREPROCESSING.md) | Cleaning decisions, tested examples, limitations, attribution/URL audits, and validation and final descriptive distributions (completed methodology record) |
 | `docs/REPRESENTATION_LEARNING.md` | Encoder candidates, selection criteria, tokenization, embeddings, normalization, and reduction |
 | `docs/EXPERIMENTAL_DESIGN.md` | Splits, baselines, candidate models, tuning, fusion, and evaluation protocol |
 | `docs/RESULTS.md` | Experimental findings, comparisons, ablations, and interpretation |
