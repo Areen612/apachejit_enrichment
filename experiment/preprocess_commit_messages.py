@@ -69,10 +69,16 @@ SAMPLE_INPUT_PATH = (
     SAMPLES_DIR / "apachejit_enriched_v2_sample_150.csv"
 )
 
-# Sample output.
+# Sample CSV output.
 SAMPLE_CSV_OUTPUT = (
     SAMPLES_DIR
     / "apachejit_commit_messages_preprocessed_sample_150.csv"
+)
+
+# Sample Parquet output.
+SAMPLE_PARQUET_OUTPUT = (
+    SAMPLES_DIR
+    / "apachejit_commit_messages_preprocessed_sample_150.parquet"
 )
 
 # Dataset column names.
@@ -1988,42 +1994,120 @@ def preprocess_full_dataset():
 
 def preprocess_sample_dataset():
     """
-    Load and preprocess the existing 150-row sample dataset.
+    Retrieve and preprocess the original 150 sampled commits
+    from the full Parquet dataset.
 
-    Input:
+    Inputs:
         outputs/samples/apachejit_enriched_v2_sample_150.csv
+        outputs/apachejit_enriched_v2.parquet
 
-    Output:
+    Outputs:
         outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv
+        outputs/samples/apachejit_commit_messages_preprocessed_sample_150.parquet
 
     The sample must contain exactly:
         - 150 rows.
         - 15 projects.
         - 10 commits per project.
 
+    The existing CSV sample is used only to identify the
+    selected commits and preserve their original ordering.
+
     The same cleaning function used for the full dataset is applied.
     """
 
-    # Verify that the sample input exists.
+    # Verify that both input datasets exist.
     if not SAMPLE_INPUT_PATH.exists():
         raise FileNotFoundError(
             f"Sample input dataset not found: {SAMPLE_INPUT_PATH}"
         )
 
-    print("\nLOADING EXISTING SAMPLE DATASET")
+    if not FULL_INPUT_PATH.exists():
+        raise FileNotFoundError(
+            f"Full input dataset not found: {FULL_INPUT_PATH}"
+        )
 
-    # Load the sample dataset.
-    df = pd.read_csv(SAMPLE_INPUT_PATH)
+    print("\nLOADING EXISTING SAMPLE IDENTITIES")
 
-    print(f"Original shape: {df.shape}")
+    # Define the composite key identifying each commit.
+    key_columns = [PROJECT_COLUMN, "commit_id"]
 
-    # Validate the dataset structure.
-    validate_input_dataset(df, SAMPLE_INPUT_PATH)
+    # Load only the commit identities from the CSV sample.
+    sample_keys = pd.read_csv(
+        SAMPLE_INPUT_PATH,
+        usecols=key_columns,
+    )[key_columns]
 
     # Verify the expected sample size.
-    if len(df) != 150:
+    if len(sample_keys) != 150:
         raise ValueError(
-            f"Expected 150 sample rows, found {len(df)}."
+            f"Expected 150 sample rows, found {len(sample_keys)}."
+        )
+
+    # Verify that sample keys contain no missing values.
+    if sample_keys.isna().any().any():
+        raise ValueError(
+            "Missing values found in sample commit identities."
+        )
+
+    # Verify that sample commit identities are unique.
+    if sample_keys.duplicated().any():
+        raise ValueError(
+            "Duplicate commit identities found in the sample."
+        )
+
+    print("\nLOADING FULL PARQUET DATASET")
+
+    # Load the original dataset to preserve complete values
+    # and native column data types.
+    full_df = pd.read_parquet(FULL_INPUT_PATH)
+
+    # Validate the dataset structure.
+    validate_input_dataset(full_df, FULL_INPUT_PATH)
+
+    # Retrieve the original sampled commits.
+    df = sample_keys.merge(
+        full_df,
+        on=key_columns,
+        how="left",
+        sort=False,
+        validate="one_to_one",
+        indicator=True,
+    )
+
+    # Verify that every sampled commit was found.
+    unmatched = df.loc[
+        df["_merge"] != "both",
+        key_columns,
+    ]
+
+    if not unmatched.empty:
+        raise ValueError(
+            "Some sampled commits were not found in the "
+            f"full dataset:\n{unmatched}"
+        )
+
+    # Remove the temporary merge indicator.
+    df = df.drop(columns="_merge")
+
+    # Restore the original dataset column order.
+    df = df[full_df.columns]
+
+    # Release the full dataset reference.
+    del full_df
+
+    print(f"Original sample shape: {df.shape}")
+
+    # Validate the recovered sample structure.
+    validate_input_dataset(df, FULL_INPUT_PATH)
+
+    # Verify that the original sample ordering is preserved.
+    if not df[key_columns].reset_index(drop=True).equals(
+        sample_keys.reset_index(drop=True)
+    ):
+        raise ValueError(
+            "Recovered sample identities or ordering do not "
+            "match the original CSV sample."
         )
 
     # Calculate the number of rows per project.
@@ -2033,6 +2117,12 @@ def preprocess_sample_dataset():
     print("=" * 65)
     print(project_counts.to_string())
     print("=" * 65)
+
+    # Verify the expected number of projects.
+    if df[PROJECT_COLUMN].nunique() != 15:
+        raise ValueError(
+            "Expected exactly 15 projects."
+        )
 
     # Verify that every project contributes exactly 10 commits.
     invalid_projects = project_counts[
@@ -2059,12 +2149,30 @@ def preprocess_sample_dataset():
         exist_ok=True,
     )
 
-    # Save the processed sample.
+    # Save the processed sample as Parquet.
+    processed_df.to_parquet(
+        SAMPLE_PARQUET_OUTPUT,
+        index=False,
+    )
+
+    # Save the processed sample as CSV for inspection.
     processed_df.to_csv(
         SAMPLE_CSV_OUTPUT,
         index=False,
         encoding="utf-8",
     )
+
+    # Read the Parquet output back and validate its contents.
+    saved_df = pd.read_parquet(SAMPLE_PARQUET_OUTPUT)
+
+    pd.testing.assert_frame_equal(
+        processed_df.reset_index(drop=True),
+        saved_df.reset_index(drop=True),
+        check_dtype=True,
+        check_exact=True,
+    )
+
+    print("\nParquet read-back validation: PASSED")
 
     # Display preprocessing statistics.
     print_summary(
@@ -2073,6 +2181,7 @@ def preprocess_sample_dataset():
     )
 
     print(f"\nSample CSV: {SAMPLE_CSV_OUTPUT}")
+    print(f"Sample Parquet: {SAMPLE_PARQUET_OUTPUT}")
 
 
 # ==================================================
