@@ -3,8 +3,9 @@
 **Project:** ApacheJIT — Multimodal Just-in-Time Software Defect Prediction  
 **Stage:** Data preprocessing and representation learning → commit-message cleaning  
 **Status:** Finalized cleaning rules and validated cleaned dataset; downstream encoder/model experiments remain in progress  
-**Record date:** 27 December 2026  
-**Production implementation:** `experiment/preprocess_commit_messages.py`
+**Record date:** 28 December 2026  
+**Production implementation:** `experiment/preprocess_commit_messages.py`  
+**Frozen cleaner revision:** `383ae7606fe159aea5ab9f51398d4a023a1181c0`
 
 > **Reading note.** This is a detailed methodological decision record for supervisory review, not the final paper's condensed methodology section. Results marked **final** refer to the regenerated dataset and final stage-aware URL audit. Counts marked **historical investigation** describe earlier diagnostic scans or intermediate versions and must not be substituted for final dataset statistics. Illustrative examples are distinguished from exact regression-tested transformations.
 
@@ -12,7 +13,7 @@
 
 The experiment investigates commit-level defect prediction using numerical change metrics, natural-language commit messages, added source code, and deleted source code. This stage prepares the **commit-message modality** for later encoder comparison and embedding generation. Its objective is **conservative noise reduction**: remove recognized metadata, presentation artifacts, irrelevant code/log dumps, and uninformative templates without indiscriminately deleting software-change meaning.
 
-The final dataset contains **106,674 commits from 15 projects**, preserving all **34 original/enriched columns** and adding only `commit_message_clean` (35 columns total). Every commit row and the original `commit_message` are retained. **72 messages** (0.0675%) have an empty cleaned representation; 106,602 (99.9325%) remain non-empty. The stage-aware final URL audit recorded **40,951 original recognized URL matches**, **4,792 final `[URL]` placeholders**, **zero recognized residual raw URLs**, **zero stage-replay mismatches**, **zero saved-dataset mismatches**, and **zero URL disappearance cases requiring review**. These checks validate the stated rules, not universal semantic preservation or predictive benefit.
+The final dataset contains **106,674 commits from 15 projects**, preserving all **34 original/enriched columns** and adding only `commit_message_clean` (35 columns total). Every commit row and the original `commit_message` are retained. **72 messages** (0.0675%) have an empty cleaned representation; 106,602 (99.9325%) remain non-empty. The stage-aware final URL audit recorded **40,951 original recognized URL matches**, **4,792 final `[URL]` placeholders**, **zero recognized residual raw URLs**, **zero stage-replay mismatches**, **zero saved-dataset mismatches**, and **zero URL disappearance cases requiring review**. Final analysis records 89,814 changed messages, 36.09% character reduction, 16.39% word-count reduction, and 195 passing pytest tests. These checks validate the stated rules, not universal semantic preservation or predictive benefit.
 
 **Core policy:** preserve technical meaning by default; prefer placeholders to deleting identifiers used in retained prose; remove whole structurally recognized non-prose components; retain ambiguous cases when a broad regex could erase relevant information. Future predictive effects remain to be measured experimentally.
 
@@ -32,7 +33,7 @@ The stage **does not** attempt to generate a polished natural-language summary, 
 | Original column | `commit_message` |
 | New column | `commit_message_clean` |
 | Full output | `outputs/apachejit_commit_messages_preprocessed.parquet` |
-| Interoperable output | `outputs/apachejit_commit_messages_preprocessed.csv` |
+| Inspection output | `outputs/apachejit_commit_messages_preprocessed.csv` (message columns verified; not authoritative for code arrays) |
 | Illustrative sample | `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.csv` |
 | Observation unit | One commit, identified by `(project, commit_id)` |
 | Row handling | **Never drop a commit** solely because cleaned text is empty |
@@ -64,10 +65,10 @@ The following sequence follows `clean_commit_message()` in the final production 
 6. Remove recognized PR-template prompts and empty template headings.
 7. Remove embedded HTML images, while protecting recognized single-backtick technical examples.
 8. Simplify or remove selected inline code snippets; preserve ambiguous and meaningful inline technical expressions.
-9. Remove Markdown presentation syntax and image expressions; process ordinary Markdown links; then remove placeholder instructions after bullet markers have disappeared.
+9. Remove Markdown presentation syntax and image expressions; process ordinary Markdown links and reference links with matching definitions; preserve unresolved adjacent brackets; then remove placeholder instructions after bullet markers have disappeared.
 10. Replace surviving recognized URLs with `[URL]`.
 11. Replace surviving recognized emails with `[EMAIL]`; remove email-only angle-bracket wrappers and empty angle brackets.
-12. Replace surviving recognized Jira-style issue IDs with `[ISSUE]`, including bracketed issue references.
+12. Replace surviving issue IDs from the validated global tracker-prefix allowlist with `[ISSUE]`, including bracketed references, while preserving protected dotted versions and contextual Hadoop major-version references.
 13. Normalize spacing/punctuation **within lines** and remove empty lines, preserving meaningful line boundaries.
 14. Iteratively unwrap parentheses containing nothing but `[URL]`.
 15. Return an empty string when the result consists solely of URL placeholders and removable punctuation/whitespace.
@@ -82,19 +83,28 @@ Case reviews included URL disappearance, email references in prose, rare issue-k
 
 ## 3. Final cleaning policy tables
 
-The tables use the requested **four columns**: **Area | Policy | Original message | Cleaned message**. Unless marked otherwise, the paired strings below are **complete-pipeline regression-tested examples** from `tests/test_preprocess_commit_messages.py`. Multiline transformations use `⏎` to show a newline, and `(empty)` denotes the empty string, not an output token.
+The tables use the requested **four columns**: **Area | Policy | Original message | Cleaned message**. The paired strings include regression-tested transformations and illustrative examples of the final policy; the production cleaner and tests define exact behavior. Multiline transformations use `⏎` to show a newline, and `(empty)` denotes the empty string, not an output token.
 
 ### 3.1 URLs, email addresses, and issue identifiers
 
 | Area | Policy | Original message | Cleaned message |
 |---|---|---|---|
-| Issue ID — single | Replace recognized identifier with `[ISSUE]` | `Fixes BUG-1234` | `Fixes [ISSUE]` |
+| Issue ID — single | Replace recognized identifier with `[ISSUE]` | `Fixes HBASE-4479` | `Fixes [ISSUE]` |
 | Issue ID — multiple | Replace separately; keep conjunction | `Resolves SPARK-6026 and HADOOP-123` | `Resolves [ISSUE] and [ISSUE]` |
 | Issue ID — bracketed prefix | Avoid redundant square brackets around identifier | `[SPARK-123] Fix serialization` | `[ISSUE] Fix serialization` |
 | Issue ID — in meaningful parentheses | Keep meaningful parentheses | `See (SPARK-6026) for details.` | `See ([ISSUE]) for details.` |
 | Issue ID — unrecognized shape | Do not guess that all lookalikes are Jira IDs | `SPARK_123 is not a Jira issue ID` | `SPARK_123 is not a Jira issue ID` |
+| Unvalidated prefix | Preserve ambiguous identifiers | `Fixes BUG-1234` | `Fixes BUG-1234` |
+| Encoding | Preserve technical identifier | `Use UTF-8 as the default encoding` | `Use UTF-8 as the default encoding` |
+| Dotted version | Protect version suffix | `Fix hadoop-3.0 profile compile` | `Fix hadoop-3.0 profile compile` |
+| Contextual major version | Preserve Hadoop shorthand in software context | `HIVE-8265: Build failure on hadoop-1` | `[ISSUE]: Build failure on hadoop-1` |
+| Issue-only | Preserve reference presence | `GROOVY-222` | `[ISSUE]` |
+| Numeric issue suffix | Mask recognized identifier; retain suffix | `GG-8872-1 debugging disco` | `[ISSUE]-1 debugging disco` |
 | URL — sentence | Replace recognized URL and retain prose/punctuation | `See https://issues.apache.org/jira/browse/SPARK-123 for details.` | `See [URL] for details.` |
 | URL — only content | Do not keep a URL-only commit as an isolated placeholder | `https://example.com/SPARK-6026` | `(empty)` |
+| URL — parentheses only | Remove enclosing parentheses when they contain only the URL | `See (https://example.com) for details.` | `See [URL] for details.` |
+| URL — meaningful parentheses | Preserve explanatory text and parentheses | `See documentation (available at https://example.com)` | `See documentation (available at [URL])` |
+| URL — visible text also a URL | Replace the complete Markdown link with one placeholder | `Visit [https://example.com](https://example.com) for details.` | `Visit [URL] for details.` |
 | Markdown ordinary link | Retain visible label, represent destination | `See [guide](https://example.com) for details.` | `See guide [URL] for details.` |
 | Markdown issue link | Keep recognizable issue reference and destination separately | `Fix parser. See [SPARK-123](https://issues.apache.org/jira/browse/SPARK-123)` | `Fix parser. See [ISSUE] [URL]` |
 | Email — prose | Retain sentence and mark email's presence | `Contact admin@example.com for details` | `Contact [EMAIL] for details` |
@@ -136,9 +146,14 @@ The tables use the requested **four columns**: **Area | Policy | Original messag
 | Image destination containing URL | Do not introduce `[URL]` for removed image | `![Screenshot](https://example.com/image.png) Fix the issue.` | `Fix the issue.` |
 | Clickable image + ordinary link | Remove image-only click target, retain ordinary guide link | `Fix rendering. [![Screenshot](image.png)](https://example.com) See [guide](https://example.com/docs).` | `Fix rendering. See guide [URL].` |
 | Embedded HTML image | Remove image tag; retain unrelated link | `Fix rendering. <IMG height=40 src="https://example.com/image.png"/> See https://example.com/docs` | `Fix rendering. See [URL]` |
-| Literal technical HTML example | Preserve recognized backticked return-value example, replace URLs within it | `Calling `img("http://www.google.com")` returns `"<img src='http://www.google.com' />"`.` | `Calling img("[URL]") returns "<img src='[URL]' />".` |
+| Literal technical HTML example | Preserve recognized backticked return-value example, replace URLs within it | ``Calling `img("http://www.google.com")` returns `"<img src='http://www.google.com' />"`.`` | `Calling img("[URL]") returns "<img src='[URL]' />".` |
 | Markdown list placeholder | Remove normalized template instruction, keep meaningful answer | `Meaningful answer.⏎* Put link here, and add [ZEPPELIN-*Jira number*] in PR title, eg. [ZEPPELIN-533]⏎Keep this explanation.` | `Meaningful answer.⏎Keep this explanation.` |
 | Ordinary brackets | Do not interpret every bracket as markup | `This is important! [brackets] remain ordinary text.` | `This is important! [brackets] remain ordinary text.` |
+| Adjacent component tag | Preserve tag without matching definition | `[SPARK-2097][SQL] UDF Support` | `[ISSUE][SQL] UDF Support` |
+| Adjacent issue IDs | Mask each recognized ID | `[CAMEL-3295][CAMEL-3398] Fix injection` | `[ISSUE][ISSUE] Fix injection` |
+| Technical arrays | Preserve dimensions | `new int[3][2]` | `new int[3][2]` |
+| Defined reference link | Preserve label and URL placeholder, remove consumed definition | `See the [migration guide][guide] for details.⏎[guide]: https://example.com/migration` | `See the migration guide [URL] for details.` |
+| Undefined reference | Preserve unresolved structure | `See [guide][missing] for details.` | `See [guide][missing] for details.` |
 
 The literal technical HTML example is tied to commit `23922ae488fc63b50d87524421cd93c3dba3024c`. In the HTML-image investigation, **66** recognized tags occurred across **31** messages; **65** embedded tags were removed, while **one** meaningful literal tag was intentionally retained. These rules target observed Markdown/HTML constructs and are not a general parser. Empty screenshot headings or incidental separators may remain when deleting them more aggressively could lose context.
 
@@ -146,7 +161,9 @@ The literal technical HTML example is tied to commit `23922ae488fc63b50d87524421
 
 ### 4.1 URL preservation versus disappearance
 
-**Question:** Why do most original URL-bearing messages not contain a final `[URL]` placeholder?
+**Question:** Does indiscriminate URL deletion damage prose, and why do most original URL-bearing messages not contain a final `[URL]` placeholder?
+
+**Historical investigation:** 222 candidates (0.208% of the dataset) were reviewed: 139 URLs in actual prose and 83 Git-SVN metadata-only cases. Dangling references motivated placeholder replacement rather than broad grammar repair.
 
 **Evidence:** The final stage-aware audit records **37,658 original URL-containing messages** and **40,951 original recognized URL matches**. Only **4,184 final messages** contain at least one `[URL]` placeholder (**4,792 occurrences**). **33,483 original URL-bearing messages** have no final placeholder.
 
@@ -164,13 +181,24 @@ The literal technical HTML example is tied to commit `23922ae488fc63b50d87524421
 
 **Caution:** The historical scan numbers characterize the original data, not the final number of email placeholders.
 
-### 4.3 Issue IDs: information-preserving placeholders and rare variants
+### 4.3 Issue IDs: conservative allowlist and version protection
 
-Earlier iterations removed recognized issue IDs, at times leaving awkward sentence fragments or emptying issue-only descriptions. The final policy replaces recognized Jira-style identifiers with `[ISSUE]`. The implemented pattern is `\b[A-Z][A-Z0-9]+-\d+\b` (case insensitive).
+Earlier iterations removed issue IDs, then adopted `[ISSUE]` to retain evidence of a tracked issue. The unrestricted pattern also masked technical encodings, versions, proposals and branch names. An original scan identified **87,598 candidate occurrences**; those were not all genuine issues or actual replacements.
 
-A separate historical examination found a small number of plausible **single-letter** issue keys not matched by this pattern (including observed `H-5438`, `C-8789`, and `G-10964` instances). Widening the pattern could also capture unrelated tokens or URL-path fragments.
+A global allowlist was established from dataset evidence, expanded from 22 to **37 validated prefixes**. Dotted suffixes are protected, as are contextual Hadoop-1/Hadoop-2 software-version references. Ambiguous prefixes (including JAVA, JDK, BUG, JIRA and MR), single-letter keys and proposals such as KIP, FLIP and IEP remain unmasked.
 
-**Decision:** Retain the current tested pattern and document incomplete recall for rare variants. Issue-only messages can legitimately clean to `[ISSUE]`, whereas URL-only messages are emptied under a separate rule.
+| Full-dataset comparison before the Markdown correction | Result |
+|---|---:|
+| Previous unrestricted cleaner reproduced saved messages | 106,674/106,674 |
+| Changed messages after issue recognition refinement | 1,849 |
+| Net restored identifiers | 2,085 |
+| Unexpected changes | 0 |
+| URL/email count differences | 0 |
+| Per-message word-count differences | 0 |
+
+The restorations include 1,770 occurrences outside the final allowlist, 283 dotted suffixes and 32 contextual Hadoop references. These are conservative preservation decisions, **not a measured precision/recall improvement or proof that every restoration was a false positive**.
+
+**Decision:** Retain the validated allowlist and version protections. Preserve issue-only messages as placeholders; their predictive value is untested. Retain numeric suffixes (125 messages, 131 occurrences in the V2 review). Five occurrences in three messages were incorrectly masked hyphenated Kafka versions; the remaining 126 occurrences were issue-related. Accept the small residual rather than broadly excluding numeric suffixes.
 
 ### 4.4 Attribution phrases: why ambiguity was intentionally preserved
 
@@ -214,20 +242,39 @@ Targeted regression checks identified **13 confirmed placeholder instructions** 
 
 These are **confirmed targeted cases**, not estimates of all possible template or punctuation anomalies.
 
+### 4.8 Adjacent brackets and final content preservation
+
+The former Markdown rule treated adjacent bracket pairs as reference links regardless of definition. This removed component labels, fused issue IDs with following words and corrupted array expressions. The final correction resolves only pairs with a matching single-line definition; unresolved pairs are preserved.
+
+| V2-to-final comparison | Messages |
+|---|---:|
+| Unchanged | 102,949 |
+| Changed | 3,725 |
+| Existing final text fully preserved as a character subsequence | 3,661 |
+| Previously fused identifiers correctly masked | 61 |
+| Defined-reference messages separately reviewed | 3 |
+| Unexpected surrounding content loss detected | 0 |
+
+All 3,722 affected messages without definitions retained the earlier Markdown-stage output as an exact character subsequence. Counterfactual substitution attributed every output difference to Markdown handling. Net `[ISSUE]` occurrences increased by 100; URL/email counts and empty outputs were unchanged. This was a targeted content audit, not full semantic annotation.
+
 ## 5. Accepted limitations, observed exposure, and rationale
 
 | Limitation / residual | Observed evidence or exposure | Why it is accepted | Possible consequence |
 |---|---|---|---|
 | Ambiguous contributor/reviewer prose | 24,241 investigated occurrences in original messages; 18,576 provisionally ambiguous | A broad “patch/reviewed/contributed by” removal rule may erase technical intent | Some human-attribution boilerplate persists |
-| Rare issue-key syntax | Historical examples of single-letter keys; no final comprehensive recall estimate | Generalizing the regex risks technical false positives | Some issue IDs may remain unstandardized |
+| Rare/unvalidated issue keys | Single-letter and unvalidated prefixes; no comprehensive recall estimate | Generalizing risks technical false positives | Some genuine issue IDs remain unmasked |
+| Dotted and contextual versions | Dotted suffixes protected; ambiguous standalone Hadoop-1/2 can still be masked | Protect versions while permitting genuine single-digit issue IDs | Some genuine patch identifiers remain and rare versions can be masked |
+| Hyphenated versions | 5 incorrectly masked Kafka references in 3 messages in V2 | Broad exclusion would restore 126 issue-related occurrences | Limited technical-version masking |
+| Exception descriptions | 3 confirmed losses in full V2 rule-stage review, plus one ambiguous warning line | General contextual rules risk disrupting legitimate stack-trace removal | Rare loss of defect context |
 | Unrecognized URL/email formats | Final URL audit reports **zero residual matches to its defined URL pattern**, not zero conceivable URLs | Do not widen patterns without evidence | Rare formats can survive |
-| Markdown/HTML variants | Targeted structures; no general parser | A full parser can change semantics and add substantial complexity | Unusual nested, escaped, or reference syntax may remain |
+| Markdown/HTML variants | Single-line reference definitions, left-to-right matching, first duplicate destination wins | Preserve unresolved structures rather than guessing | Multiline, overlapping or unusual reference structures may remain |
 | Protected literal HTML | One known technical `<img>` example retained | It conveys an output example | Not all quoted snippets may be recognized |
 | Residual screenshot labels/separators/comments | Qualitative observations; no final population count | Removing all possible labels may delete useful nearby prose | Some low-information formatting survives |
 | Inline-code heuristics | Specific rule-based checks rather than AST or semantic parsing | Language-independent and conservative | Some procedural material remains; some recognized snippets are simplified |
 | PR-template variation | Targeted prompts/headings/placeholder patterns | Preserve user-written answers | Unseen templates may not be fully cleaned |
 | No dedicated phone-number rule | Previous scan did not establish reliable genuine examples | Numerals often overlap with issue IDs, hashes, versions, and measurements | Rare real phone numbers could remain |
 | Empty cleaned output | **72 of 106,674** final messages | Retaining rows preserves dataset and label integrity | Downstream encoders need an explicit empty-text policy |
+| CSV code-array representation | 4,854 commits (4.55%) affected by NumPy display truncation; 12,157,725 code-line entries omitted from CSV representations in the format audit | Parquet retains full arrays and is authoritative; CSV is for inspection only | CSV cannot reconstruct all source-code changes |
 | No grammatical rewriting or stop-word deletion | By design | Avoid altering negation, commands, and technical meaning | Imperfect but faithful language may persist |
 | Predictive effect unmeasured | Model experiments not complete | Data-cleaning consistency is not a substitute for prediction evaluation | No claim that this version improves accuracy/F1/MCC |
 
@@ -250,7 +297,7 @@ The scope of the reported checks is important: **zero replay mismatches** means 
 | Empty cleaned messages | **72 (0.0675%)** |
 | Nonempty cleaned messages | **106,602 (99.9325%)** |
 
-A cleaned-empty output is a valid outcome for a message consisting solely of removed metadata, formatting, URLs, or recognized non-prose content. No corresponding dataset row is dropped.
+All 72 final empty messages were accounted for: 44 URL-plus-metadata, 13 URL-only, 12 metadata-only and 3 punctuation-only. No corresponding row is dropped. The regenerated full CSV and stratified 150-row sample (10 per project) were verified against Parquet for keys, labels, original messages and cleaned messages; nested code arrays are authoritative only in Parquet.
 
 ### 6.2 Final URL audit
 
@@ -286,33 +333,51 @@ A cleaned-empty output is a valid outcome for a message consisting solely of rem
 
 ### 6.3 Regression and quality checks
 
-The final recorded development validation included **68/68 cleaner self-tests**, **44/44 focused tests**, and **67 passing tests in the full pytest suite** (the groups overlap; do not sum them). Other reported checks were schema validation, Python compilation, and `git diff --check`. One PEFT/Jina smoke-test warning was reported in the full suite; it was not a failing preprocessing test.
+The final recorded development validation included **68/68 cleaner self-tests**, **168 preprocessing pytest tests**, **4 URL-audit pytest tests**, and **195 passing tests in the full pytest suite** (the groups overlap; do not sum them). Other reported checks were schema validation, Python compilation, and `git diff --check`. One PEFT/Jina smoke-test warning was reported in the full suite; it was not a failing preprocessing test.
 
 The stage-aware audit imported the production cleaner's stages, checked replay against `clean_commit_message()`, and checked the function against the saved cleaned dataset. The final report showed **zero inconsistencies** in both comparisons. Historical targeted checks also resolved 14 prior replay mismatches and all confirmed template/image residues described above.
 
-### 6.4 Before-and-after length distributions: reporting protocol
+### 6.4 Final descriptive statistics and distributions
 
-**Status: numeric distribution analysis awaiting complete final terminal output.** The user-provided terminal excerpt includes only the tail of one frequency table (`90,1`, `508,1`, … `758,1`) and an “Analysis complete” message. This is **insufficient** to calculate valid before/after length statistics or draw empirical distribution curves. Earlier numbers from intermediate cleaner versions are intentionally **not copied** into this final record.
+The independently calculated statistics were reproduced by two local runs of `investigation/analyze_commit_messages.py --validate-exports`. All 106,674 paired rows are included, including the 72 empty cleaned messages. Characters are Python Unicode code points; words are whitespace-separated units, not model tokens. Standard deviations are sample estimates and percentiles use pandas linear interpolation.
 
-The final analysis should compute on the paired original/cleaned messages, for **both characters** (Unicode code-point length, consistent with Python `str.len()`) and **whitespace-separated words** (`str.split()`, **not tokenizer tokens**):
-
-| Descriptive measure | Original characters | Cleaned characters | Original words | Cleaned words |
+| Measure | Original characters | Cleaned characters | Original words | Cleaned words |
 |---|---:|---:|---:|---:|
-| Mean; standard deviation; median | Pending | Pending | Pending | Pending |
-| Minimum; Q1; Q3; IQR; maximum | Pending | Pending | Pending | Pending |
-| P90; P95; P99; P99.9 | Pending | Pending | Pending | Pending |
-| Skewness; excess kurtosis | Pending | Pending | Pending | Pending |
-| Total volume and net reduction | Pending | Pending | Pending | Pending |
+| Total | 16,950,922 | 10,833,591 | 1,820,842 | 1,522,417 |
+| Mean | 158.904 | 101.558 | 17.069 | 14.272 |
+| Standard deviation | 268.220 | 144.975 | 31.660 | 20.668 |
+| Minimum | 1 | 0 | 1 | 0 |
+| Q1 | 65 | 47 | 7 | 6 |
+| Median | 119 | 76 | 12 | 10 |
+| Q3 | 187 | 108 | 17 | 15 |
+| IQR | 122 | 61 | 10 | 9 |
+| P90 | 244 | 159 | 25 | 22 |
+| P95 | 344 | 259 | 42 | 37 |
+| P99 | 1,093 | 700 | 146 | 101 |
+| P99.9 | 3,119.905 | 1,749.327 | 374.327 | 248.327 |
+| Maximum | 27,460 | 5,023 | 1,934 | 758 |
 
-**Recommended final figures** (generate only from the complete final data, without fabricating a Gaussian curve):
+| Cleaning impact | Characters | Words |
+|---|---:|---:|
+| Aggregate reduction | 36.088% | 16.389% |
+| Aggregate retention | 63.912% | 83.611% |
+| Messages with decreased length | 88,470 | 48,345 |
+| Messages with unchanged length | 18,197 | 58,327 |
+| Messages with increased length | 7 | 2 |
 
-1. Paired original-versus-cleaned character-length histograms (consider a log-scaled x-axis or clipped main panel with long-tail inset).
-2. Equivalent whitespace-word-count histogram.
-3. Empirical cumulative distribution functions (ECDFs) for message lengths; useful for later encoder-window planning but **not equivalent to tokenizer token counts**.
-4. Box plots with medians/IQR and separately disclosed high outliers.
-5. Per-message reduction distribution and project-level comparisons; optionally stratify by `buggy` **as a descriptive diagnostic**, not a cleaning feature.
+Exactly **89,814** messages changed text and **16,860** remained identical to their originals; equal length is not equivalent to equal content. The seven character increases were six single-digit HDDS issue-key replacements (+1 character) and one Unicode ellipsis normalization (+2 characters). The two word increases resulted from separating Markdown link descriptions from their URL placeholders. Length reductions are not the objective in themselves.
 
-Message-length data are often strongly skewed; a normal distribution must **not** be assumed. If relevant, describe skewness and observed tails before selecting a plot scale or parametric summary. A predictive-class comparison should not be interpreted causally.
+| Placeholder | Occurrences | Messages containing it | Message coverage |
+|---|---:|---:|---:|
+| `[ISSUE]` | 77,226 | 72,990 | 68.423% |
+| `[URL]` | 4,792 | 4,184 | 3.922% |
+| `[EMAIL]` | 4,168 | 2,318 | 2.173% |
+
+Placeholder coverage can overlap across messages; coverage percentages must not be added.
+
+**Figures.** The reproducible analysis generates paired character and word histograms (common plotting ranges, with long-tail exclusions identified), full empirical cumulative distributions (symmetric-logarithmic length axis, including zero), box plots (outliers omitted from the display, not the calculations), and placeholder coverage/frequency plots. Message lengths are strongly right-skewed: means exceed medians, and maxima substantially exceed P99. The empirical distributions are preferable to fitting an assumed normal curve. The shorter median, upper percentiles, and extreme tail are consistent with noise reduction, but do not establish improved encoding or predictive accuracy.
+
+The figures and numeric tables are generated locally under `outputs/investigation/final_commit_message_statistics/` in PNG/PDF and CSV/text formats. Encoder-specific token-length analysis remains a separate next-stage task.
 
 ### 6.5 What validation does and does not establish
 
@@ -330,6 +395,7 @@ From the repository root:
 uv run python experiment/preprocess_commit_messages.py
 uv run python investigation/investigate_url_cleaning.py
 uv run python investigation/attribution_metadata_investigation.py
+uv run python investigation/analyze_commit_messages.py --validate-exports
 uv run python -m pytest tests/test_preprocess_commit_messages.py tests/test_url_audit_classification.py -q
 uv run python -m pytest -q
 ~~~
@@ -350,9 +416,15 @@ The preprocessing command regenerates the cleaned output files. The URL and attr
 | `outputs/investigation/url_cleaning_unexplained_examples.csv` | Any unresolved URL disappearances (final: none) |
 | `outputs/investigation/url_cleaning_cleaner_mismatches.csv` | Replay/dataset discrepancies (final: none) |
 | `outputs/investigation/attribution_metadata_investigation.csv` / `.txt` | Original/cleaned context and attribution analysis |
-| `outputs/apachejit_commit_messages_preprocessed.parquet` | 35-column final dataset |
+| `investigation/analyze_commit_messages.py` | Read-only descriptive statistics, figures, fingerprint and optional export validation |
+| `outputs/investigation/final_commit_message_statistics/` | Generated final statistics, exact frequency tables and figures |
+| `outputs/apachejit_commit_messages_preprocessed.parquet` | 35-column final dataset (authoritative) |
 
-For reproducibility in a paper, record the exact cleaner and dataset revision, package versions, and encoder settings once the subsequent representation-learning experiment is configured. This document reflects the current repository cleaner and the **final audit report supplied for this documentation stage**; no new data-cleaning or model-training run was performed merely to write it.
+**Frozen cleaner SHA-256:** `33bc7bb63197261153ae35033c72422d05c8783b4e071ed6c650f789219d31e5`.
+
+**Final message fingerprint:** `2a97ce70f70a06037161d046accd0a1f3121dc8eb77662ee53e593450c927d01` (SHA-256 over ordered compact UTF-8 JSON arrays of project, commit ID and cleaned message, each followed by a newline). Both local analysis runs matched it exactly. The analysis validated full CSV and sample keys, labels and message columns against Parquet. This fingerprint concerns the message view, not the full Parquet file.
+
+For paper reproducibility, retain package versions, and record encoder settings once representation learning is configured. This document reflects the current repository cleaner and the **final audit and descriptive statistics supplied for this documentation stage**; no new data-cleaning or model-training run was performed merely to write it.
 
 ## 8. Research-paper extraction plan (not a results claim)
 
@@ -366,14 +438,14 @@ Once the detailed record is approved and final distributions have been inserted,
 
 These are recorded to make decisions auditable; the **production script is authoritative**:
 
-- Recognized Jira-style keys: `\b[A-Z][A-Z0-9]+-\d+\b` with `re.IGNORECASE`.
+- Recognized issue keys: case-insensitive match to the validated `ISSUE_PREFIXES` allowlist, with numeric dotted-suffix exclusion (`(?!\.\d)`) and contextual Hadoop version protection in `replace_issue_ids()`. The former unrestricted regular expression is historical only.
 - Recognized emails: `\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`.
 - Recognized URLs: HTTP/HTTPS or `www.` prefixes followed by the bounded character sequence in `URL_PATTERN`.
 - Punctuation-adjacent whitespace: `[ \t]+([,.;:!?])`; deliberately **not** `\s+`.
 - The URL-parentheses helper iteratively unwraps `([URL])`.
 - Fenced blocks and inline code have separate recognition paths; the cleaner also includes context-specific templates, metadata, and non-prose line patterns.
 
-### Appendix B — Statistical definitions for the forthcoming distribution supplement
+### Appendix B — Statistical definitions for the distribution analysis
 
 - **Original and cleaned character length:** length of the original or cleaned string after null-to-empty handling for the statistical calculation; **not** an embedding tokenizer's sequence length.
 - **Word count:** number of whitespace-separated items in `text.split()`.
