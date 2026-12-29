@@ -340,3 +340,71 @@ When all five configurations are viable, this is **14 configurations × 15 held-
 ### 10.7 Next action
 
 Implement the complete **modular Phase 1 feasibility runner**, using production encoder wrappers without changing their behavior. Put integration assertions under `tests/`, not alongside production audits. Execute on the 150-commit Parquet sample and record results under this log's Run log section; then audit full token coverage and generate embeddings in Phase 2. Do not infer final predictive superiority from the feasibility report.
+
+---
+
+## 11. Phase 1 implementation — 2026-12-29
+
+**Implementation complete. Experimental execution pending.** The new infrastructure passed lightweight tests and dry runs. No pretrained weights were loaded, no checkpoints were downloaded, and no comparison, full-data tokenizer audit or embedding generation was run. The existing encoder smoke tests were outside this verification. Record the manual experiment under Section 6 after execution.
+
+### 11.1 Implementation and sample integrity
+
+The empty local package directory had a leading space. It was moved to `experiment/commit_message_encoding/phase1/`. The implementation follows Section 10.5. The four production model modules, preprocessing pipeline and main README retain their existing contents.
+
+| File under `experiment/commit_message_encoding/` | Responsibility |
+| --- | --- |
+| `__init__.py`, `phase1/__init__.py` | Package declarations |
+| `config.py`, `run.py` | Shared settings, validation, CLI, dry run |
+| `phase1/dataset.py` | Fixed Parquet sample, composite keys, ordered labels, fingerprint and source checks |
+| `phase1/encoder_registry.py` | Production loading and encoding, tokenizer access, adapter activation, synchronization and cleanup |
+| `phase1/tokenizer_audit.py` | Keyed untruncated lengths, population standard deviation, linear percentiles and estimated truncation loss |
+| `phase1/empty_message_audit.py` | Synthetic blanks, ordinary control and natural cleaned blanks |
+| `phase1/long_message_audit.py` | Verified token boundaries, longest sample inputs and memory guards |
+| `phase1/embedding_validation.py` | Matrix, key, label and normalization checks, repeatability |
+| `phase1/performance_benchmark.py`, `phase1/memory_monitor.py` | Timed production passes, batch feasibility, estimates and sampled memory |
+| `phase1/reporting.py`, `phase1/runner.py` | Run isolation, metadata, incremental reports, serial family execution and error handling |
+
+The dry run verified `outputs/samples/apachejit_commit_messages_preprocessed_sample_150.parquet` with 150 rows, 15 projects, 10 rows per project, unique ordered composite keys, valid labels and string inputs. Its SHA-256 was `ff242e934a43d7a1f2a4d3547ff4e893075f164839726501298d9b3801a2478e`. The sample has 35 columns including native code-line lists. The original sample generator sorts by project and commit ID. The loader checks this order without sorting or resampling. Missing original messages are counted. Missing cleaned inputs stop validation. Empty and whitespace-only strings are retained.
+
+During manual execution, the loader checks the original sample CSV identities in sequence and streams the enriched and cleaned full Parquet files in batches of 512 rows. It checks full row counts and project membership, resolves each sampled key exactly once, and compares all applicable source fields including nested lists in their native form. The CSV supplies keys only. An absent source is reported as skipped. A mismatch stops execution. These source comparisons remain pending for the actual data. Equal allocation across projects supports feasibility checks and gives each project equal weight in the sample. Full-data message and label distributions remain unverified by this sample.
+
+### 11.2 Measurement choices and limits
+
+- The registry reads checkpoints, dimensions and configured sequence limits from the production modules. Import checks confirmed the five configurations in Section 10.2. Jina loads both adapters once and runs them sequentially. Its shared load time and memory measurements carry the same load ID for both configurations. Count that load once. Each family is released before the next. Filtered investigations use the same production loaders.
+- Token counts include special tokens and CommitBART's `[MSG]` marker. Sentence Transformers uses its own preprocessing with truncation disabled for the length audit. The non-special count excludes registered special IDs and the marker, including any registered unknown ID. Total estimated loss sums the excess above the limit and divides by total untruncated tokens for the loss fraction. Diagnostics additionally measure the actual truncated input length.
+- Single-message probes target half the limit, one token below, exactly at and 32 above, plus the three longest sample inputs per configuration. A bounded search verifies the token count before inference. The cap is 8,224 input tokens. Probes require at least 2 GiB available memory, increased to 4 GiB above 4,096 tokens. When both MPS counters are available, the same margin applies to recommended working-set size minus driver allocation. These heuristics can skip probes and cannot guarantee sufficient memory. The minimum chunk count is a lower bound that ignores repeated structural overhead.
+- The common batch size defaults to 4, with one warm-up on the first batch and three timed passes over the same ordered sample per size. Additional sizes are optional. Synchronization brackets MPS and CUDA timings. Encoding includes tokenization, inference, CPU transfer and float32 normalization. Loading, validation, reporting and serialization are timed separately from encoding or excluded from its timer. Throughput uses sample rows divided by mean elapsed seconds. Population standard deviation describes repetition variability.
+- Full-data time estimates scale the sample mean to 106,674 rows. Dense storage estimates use four bytes per element and exclude keys and file overhead. Actual token lengths, padding, device load and memory pressure can change throughput. Sample coverage applies only to the sample.
+- Memory sampling defaults to 50 ms and includes operation boundaries. RSS describes the resident process. System available memory is an estimate. MPS current allocation tracks tensors and driver allocation includes cached memory. These quantities overlap on unified memory. Keep them separate. Sampled maxima can miss transient peaks. Unavailable counters are recorded as missing.
+- Each sample pass checks the saved key and label table, expected shape, NumPy float32 dtype, finite values and unit norms within absolute tolerance 1e-5. An exact zero is permitted only for an empty or whitespace-only input. Repeats compare against the first pass at each size using absolute tolerance 1e-4 and relative tolerance 1e-3, with matching zero positions. Cosines exclude zero pairs. These provisional tolerances apply within a configuration and device. The first pass of the first successful size is saved after validation and a serialization read-back check. Alignment relies on the production wrappers returning outputs in input order.
+- A complete successful configuration with verified sources and all checks performed is feasible under the tested settings. A validated matrix with incomplete checks or failures elsewhere is conditionally feasible. A load failure or absence of a validated matrix after benchmarking is infeasible under the tested settings. Diagnostic-only runs leave feasibility undetermined when loading succeeds. The runner returns 1 for failed checks, 2 for CLI or input validation errors and 0 for successful execution. Review skipped checks separately.
+- Exact revisions are recorded when exposed by loaded configuration or identifiable tokenizer snapshot files. Unavailable revisions and licenses remain null. License review, immutable adapter provenance, empty-message policy, truncation versus chunking, predictive tuning and cross-project safeguards remain open. CommitBART's message-only adaptation remains provisional. No predictive evaluation or encoder ranking belongs to this phase.
+
+### 11.3 Verification
+
+Added `tests/test_phase1_dataset.py`, `tests/test_phase1_audits.py`, `tests/test_phase1_runner.py` and `tests/test_phase1_classifier_pipeline.py`. The classifier test uses synthetic embeddings with 768 and 1024 dimensions, shuffled composite-key lookups, optional numerical features and training-only scaling before logistic regression. It checks fit and prediction compatibility without reporting scores.
+
+The final offline test command `HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_phase1_*.py` produced **62 passed in 7.00 seconds**. PyTorch native initialization required execution outside the filesystem sandbox. Syntax compilation, encoder imports, CLI help, full and filtered dry runs and `git diff --check` passed. The initial two test failures involved a duplicate key in a distribution fixture and a mock keyword mismatch. Both were corrected. The test suite exercises synthetic data and mocked operations. Actual MPS feasibility, production token behavior and resource use await manual execution.
+
+`pyproject.toml` and `uv.lock` now declare the already resolved `psutil` for runtime memory monitoring and `scikit-learn` for development tests. No new package versions were required.
+
+### 11.4 Manual commands from the repository root
+
+```bash
+uv run python -m experiment.commit_message_encoding.run --help
+uv run python -m experiment.commit_message_encoding.run --dry-run
+uv run python -m experiment.commit_message_encoding.run
+```
+
+The last command starts the full Phase 1 comparison on MPS. Optional filtered and batch-size runs follow.
+
+```bash
+uv run python -m experiment.commit_message_encoding.run --encoder mpnet
+uv run python -m experiment.commit_message_encoding.run --investigation tokenizer
+uv run python -m experiment.commit_message_encoding.run --encoder commitbart --investigation empty_messages
+uv run python -m experiment.commit_message_encoding.run --encoder jina_classification --encoder jina_text_matching --investigation benchmark --investigation embedding_validation --device mps --batch-sizes 4 8 --warmups 1 --repeats 3 --memory-interval 0.05
+```
+
+Repeat `--encoder` for any of `mpnet`, `jina_classification`, `jina_text_matching`, `gtr_t5`, `commitbart`. Repeat `--investigation` for `tokenizer`, `empty_messages`, `long_messages`, `benchmark`, `embedding_validation`. Benchmarking always validates generated embeddings. Explicit embedding validation requires benchmarking in the same run. Device choices are `mps`, `cpu` and `cuda`. Use `--output-dir PATH` to change the parent directory. Dry runs check settings and the local sample without model loading, source scans or report writes.
+
+Each execution uses a new UTC timestamp and unique suffix under `outputs/experiments/commit_message_encoding/phase1/`. This extra directory level protects earlier comparisons from partial or filtered runs. Each run contains `experiment_config.json`, `dataset_validation.json`, `encoder_comparison.csv`, `encoder_comparison.json` and `experiment_report.md`. The `reports/` directory contains `token_lengths.parquet` and CSV tables for tokenizer statistics, empty and long messages, performance, memory, embedding validation and reproducibility as applicable. Additional error and skipped-check tables appear when needed. The `embeddings/` directory holds `sample_keys.parquet` with row, composite identity and label, and one validated `<encoder>.npy` per successful benchmark. Standalone diagnostic scripts use `outputs/investigation/`.
