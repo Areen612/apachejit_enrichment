@@ -13,15 +13,17 @@ EXPECTED_MAX_SEQUENCE_LENGTH = 1024
 MESSAGE_MARKER = "[MSG]"
 
 
-def load_model(device: str = "mps"):
+def load_model(device: str = "mps", *, revision: str | None = None):
     """Load CommitBART and its tokenizer."""
+    snapshot = {"revision": revision, "local_files_only": True} if revision else {}
 
     tokenizer = AutoTokenizer.from_pretrained(
         MODEL_NAME,
         use_fast=False,
+        **snapshot,
     )
 
-    model = AutoModel.from_pretrained(MODEL_NAME)
+    model = AutoModel.from_pretrained(MODEL_NAME, **snapshot)
 
     model.to(device)
     model.eval()

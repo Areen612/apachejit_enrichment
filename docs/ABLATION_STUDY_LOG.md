@@ -470,3 +470,81 @@ uv run python -m experiment.commit_message_encoding.run --phase 2.1
 Use `--phase1-dir PATH` to point to the original run directory if restored elsewhere. The default reference is `outputs/experiments/commit_message_encoding/phase1/20261229T135924Z-acc444ce/`. Override `--dataset`, `--output-dir`, `--batch-size` (default 256), `--longest` (default 30) and `--thresholds` as needed. Repeat `--tokenizer` for `mpnet`, `jina`, `gtr_t5` or `commitbart`. The default thresholds are 64, 128, 256, 384, 512, 768, 1024, 2048, 4096 and 8192.
 
 Each execution creates a unique directory at `outputs/experiments/commit_message_encoding/phase2/tokenizer_audit/<run_id>/`. It contains `experiment_config.json`, `dataset_validation.json`, `audit_summary.json` and `audit_report.md`. Under `reports/`, `token_lengths.parquet` contains one row per source commit and tokenizer with identity, label, text flags, lengths, framing, unknown and pooling counts, exposure, capacity and minimum units. `empty_message_identities.parquet` contains flagged rows. `phase1_consistency.json` records reference availability and differences. CSV tables cover tokenizer statistics, sequence-limit exposure, threshold coverage, project and label groups, empty-message summaries, longest messages and their union, overall and project chunk estimates, and execution statistics. Completed pipelines remain available after a later tokenizer failure. Review the status and reference checks before interpreting the audit.
+
+## 13. Phase 2.2 implementation — 2026-12-30
+
+**Implementation and lightweight verification complete. Experimental execution and researcher approval pending.** The completed Phase 2.1 audit supersedes the execution status recorded in §12. See [Phase 1 feasibility](PHASE1_ENCODER_FEASIBILITY_REPORT.md) and [Phase 2.1 tokenizer audit](PHASE2_1_TOKENIZER_AUDIT_REPORT.md). The objective is to validate lossless long-input handling, empty-input handling, aggregation and bounded production settings. Defect labels are retained for identity checks only. No predictive selection occurs here.
+
+### 13.1 Approved design and scope
+
+1. Keep standard production encoding for every nonempty input that fits. Split only actual overflow with LangChain's tokenizer-aware `RecursiveCharacterTextSplitter`. Preserve the source rather than intentionally truncating it.
+2. Use zero overlap to avoid intentional content duplication and simplify aggregation. Relationships spanning adjacent chunks may be weakened because chunks are encoded independently. Zero overlap was selected as a controlled methodological choice and has not been established as empirically superior to overlapping strategies.
+3. Give each independently encoded, normalized chunk equal weight. Compute the element-wise mean in float32 and normalize the result in float32. This operation follows the encoder's own token-level pooling. Length is not an established proxy for defect information. Short technical statements can be important, and equal coefficients avoid automatically downweighting them. The method is simple and has no trainable parameters. It is partition-sensitive. A short uninformative fragment can count as much as a long informative chunk, and splitting one section into several chunks can increase its collective influence. Independent encoding and averaging cannot reproduce full-context encoding in general. Predictive superiority has not been established.
+4. Retain every commit. A temporary exact-empty mask assigns native-dimensional float32 zeros without inference, placeholders or new predictive features. This provides a consistent representation for missing content. Its optimality is unknown. Reject missing, invalid and whitespace-only whole inputs. Never convert an invalid aggregate to a zero representation.
+5. Combine the overflow union, cleaned-empty identities and unchanged Phase 1 pilot. Use synthetic edge cases, independent numerical tests, pilot regression and a bounded short/long benchmark. Keep the actual hierarchy and batch choices open for researcher review.
+
+### 13.2 Implementation and measurement contracts
+
+`config.py` and `run.py` extend the shared CLI. The new `phase2/chunking_validation/` package contains the following components.
+
+- `dataset.py` reuses Phase 2.1's projected Parquet reader, byte SHA-256 and ordered compact JSON message fingerprint, plus Phase 1's sample reader. It checks the complete audit against source rows, keys, labels, flags, counts, configured limits, pinned revisions, theoretical distributions and nested overflow sets. It resolves the original sample in pilot order and selects the disjoint union in source order. A separate mapping restores pilot order.
+- `chunking.py` and `separator_comparison.py` compare literal separators `["\n\n", "\n", " ", ""]` and `["\n\n", "\n", ". ", "! ", "? ", "; ", " ", ""]`. Punctuation is a boundary heuristic, without linguistic or semantic classification. Keep delimiters at the end, disable stripping and regex matching, and set overlap to zero. Raw fragment costs exclude structural tokens. Each nonempty fragment costs at least one planning unit because the installed merge loop can retain trailing zero-cost fragments. Capacity subtracts verified framing once. Every complete chunk is retokenized untruncated through Phase 2.1 formatting, including CommitBART's injected `[MSG] `. The stored text contains only the source slice. Oversized merged chunks are bisected at character midpoints until they fit. Each child strictly shrinks, independent of token-count monotonicity. A single offending character fails explicitly. Validate half-open contiguous offsets, exact concatenation and independent repeatability. Preserve zero-usable fragments in reconstruction and reports but exclude them from inference and the mean. Fail when a nonempty message has no usable units.
+- `aggregation.py` and `encoding_pipeline.py` require matching untruncated production token IDs and lengths before encoding, check per-unit and final finite float32 matrices, retain single vectors unchanged, and reject cancellation at mean norm ≤ 1e-5. Unit-norm absolute tolerance is 1e-5 with zero relative tolerance. Validate keyed ordering and both directions of the zero-mask contract.
+- `regression.py` compares the reindexed pilot against direct production encoding in the same session and separately against saved Phase 1 matrices. Phase 1 tolerances are absolute 1e-4 and relative 1e-3. Report exact equality, deltas and cosine diagnostics. Missing artifacts are unavailable. Unverified or changed revisions, precision, software, device, hardware or batch settings make historical comparison inconclusive even when values match.
+- `production_readiness.py` reuses Phase 1 synchronized timings and memory monitoring. Compare up to 16 longest and 16 shortest eligible actual units in fixed order, including Jina's observed maximum. Measure wrapper time including tokenization and CPU transfer, separately from model load, warmup and report writing. Report units per second, not whole-dataset runtime. Run increasing candidates and stop escalation after failure or a guard stop. Reserve 2 GiB by default plus a conservative attention allowance of batch × longest² × 16 × 4 × 3 bytes. Check available memory and, where supported, 80% of the MPS recommended budget against driver allocations. These are engineering heuristics with no OOM guarantee. RSS and MPS counters overlap and must not be summed. Sampling can miss peaks. Prefer the smallest successful candidate within 5% of the fastest qualifying throughput, subject to consistency and human review. Larger candidates may fail or be skipped.
+- `runner.py`, `reporting.py` and `provenance.py` isolate stages and model families, share the Jina base and its two loaded adapters, preserve partial evidence, and join compatible runs by dataset, audit, tokenizer metadata and ordered partition digests. A completed stage means the requested work ran. Consult individual outcomes and outstanding checks before interpreting results. Readiness never grants automatic approval.
+
+Added `langchain-text-splitters` 1.2.0 via `uv add langchain-text-splitters` and updated `pyproject.toml` and `uv.lock`. No existing dependency versions changed. No full LangChain framework or additional embedding model was added. The existing loaders had no way to request a specific cached revision. Optional snapshot arguments in the four model loaders, Phase 1 registry and Phase 2.1 tokenizer loader preserve unpinned calls. Phase 2.2 explicitly requests the audited immutable snapshot for tokenizer, model and any Jina adapter subfolder, cache-only. Checkpoint identifiers, production tokenization, precision, pooling and normalization are unchanged.
+
+The local cache contained weight entries at all four audited snapshots, including both Jina adapters. The MPNet and GTR-T5 cached README front matter declared `apache-2.0`. Source paths are recorded when available. Jina, its adapters and CommitBART require additional license evidence. Historical model and adapter revisions were absent in the Phase 1 configuration. Cache presence and a tokenizer hash cannot establish historical weight identity. Resolve provenance and licensing before Phase 2.3.
+
+### 13.3 Lightweight verification and acceptance criteria
+
+Added `tests/test_phase22_chunking.py` and `tests/test_phase22_validation.py`. The offline suite covered both hierarchies, unusual text, non-additivity and fallback, reconstruction, framing, numerical safeguards, row and zero alignment, optional loader pins, missing history, staged execution with mocked models, output isolation, memory stops and evidence consistency.
+
+```bash
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_phase1_audits.py tests/test_phase1_dataset.py tests/test_phase1_runner.py tests/test_phase2*.py
+```
+
+**157 passed in 8.80 seconds.** Compilation, imports, CLI help and dry runs for all three phase routes passed. An offline synthetic-text probe with the four cached tokenizers matched the archived metadata and reconstructed the test text for both hierarchies. No neural weights were loaded. No real separator comparison, 380-commit validation, model benchmark, classifier or full embedding generation ran.
+
+The read-only Phase 2.2 dry run used the locally archived Phase 1 directory and an extracted copy of the Phase 2.1 audit outside this checkout. It matched the file and cleaned-message fingerprints, 426,696 audit records and three disjoint groups of 158, 72 and 150 commits, yielding 380 source identities. Expected routing totals were 1,278 standard, 262 chunked and 360 direct zeros across five configurations. Theoretical overflow chunk totals were 353 MPNet, 219 GTR-T5 and 12 CommitBART. These are ideal-packing estimates, not measured split counts or guaranteed lower bounds.
+
+Actual acceptance requires both hierarchies evaluated over all 262 overflow instances, deterministic exact partitions, no introduced overlap, no over-limit fragments and reviewed manual examples. Verify all 1,900 final records in native dimensions, 72 exact zeros per configuration, no unexpected zeros, finite normalized nonempty vectors, independently checked means and successful ordinary-message regression. Resolve incomparable or missing evidence, confirm safe batches, licenses, immutable revisions and reproducible execution metadata. No production hierarchy or batch has been selected.
+
+### 13.4 Staged Mac mini workflow
+
+Run from the synchronized repository root with the original run directories and cached snapshots. Override `--phase1-dir`, `--phase2-audit-dir`, `--dataset` and `--output-dir` if needed. The paths below are the CLI defaults.
+
+```bash
+uv sync --locked
+phase22() {
+  uv run --locked python -m experiment.commit_message_encoding.run --phase 2.2 \
+    --phase1-dir outputs/experiments/commit_message_encoding/phase1/20261229T135924Z-acc444ce \
+    --phase2-audit-dir outputs/experiments/commit_message_encoding/phase2/tokenizer_audit/20261230T112025Z-ff243d8c \
+    "$@"
+}
+phase22 --help
+phase22 --dry-run
+phase22 --stage compare
+```
+
+Review the comparison, complete examples and fallback cases. Neither compactness nor higher utilization establishes semantic preservation. After researcher approval, set `HIERARCHY` to `default` or `custom`. Record the directory printed by each stage.
+
+```bash
+phase22 --stage validate --hierarchy "${HIERARCHY:?set approved hierarchy}" --device mps --validation-batch 4
+phase22 --stage benchmark --hierarchy "${HIERARCHY:?}" --device mps \
+  --batch-sizes 1 4 8 16 --warmups 1 --repeats 2 --memory-interval 0.05 --reserve-mib 2048
+phase22 --stage readiness --hierarchy "${HIERARCHY:?}" \
+  --evidence "${COMPARE_DIR:?}" "${VALIDATE_DIR:?}" "${BENCHMARK_DIR:?}"
+```
+
+Set the three directory variables to the corresponding complete run paths. Repeat `--encoder` to filter exploratory runs. A filtered execution cannot establish all-encoder readiness. `--stage compare --hierarchy custom` restricts a diagnostic run to that hierarchy. The full comparison omits this option. Validation and benchmarking require explicit selection. Dry runs perform input checks without tokenization, model construction or report writes.
+
+Each stage writes to `outputs/experiments/commit_message_encoding/phase2/chunking_validation/<run_id>/`. Inspect `experiment_config.json`, `validation_summary.json`, `validation_report.md`, and `reports/` for dataset and reproducibility metadata, `validation_keys.parquet`, `separator_comparison.csv` (including distribution statistics), `content_preservation.csv`, `chunk_details.parquet`, `inspection_examples.parquet` and applicable unit, aggregation, embedding, regression, benchmark, timing and memory tables. The validation stage saves `embeddings/<encoder>.npy` in key-table order. Row numbers in unit reports index that key table. No empty indicator becomes a classifier feature.
+
+### 13.5 Deferred research
+
+Investigate the impact of alternative chunking mechanisms, including semantic chunking, different overlap strategies, and alternative chunk-level aggregation methods on contextual preservation, embedding quality, computational cost and downstream defect-prediction performance.
+
+Alternative missing-modality representation strategies may also be investigated in future work.

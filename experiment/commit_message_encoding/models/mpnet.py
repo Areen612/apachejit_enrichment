@@ -9,12 +9,14 @@ EXPECTED_DIMENSION = 768
 EXPECTED_MAX_SEQUENCE_LENGTH = 384
 
 
-def load_model(device: str = "mps") -> SentenceTransformer:
+def load_model(device: str = "mps", *, revision: str | None = None) -> SentenceTransformer:
     """Load MPNet on the requested device."""
+    snapshot = {"revision": revision, "local_files_only": True} if revision else {}
 
     model = SentenceTransformer(
         MODEL_NAME,
         device=device,
+        **snapshot,
     )
 
     actual_dimension = model.get_embedding_dimension()

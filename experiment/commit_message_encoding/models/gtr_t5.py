@@ -11,12 +11,14 @@ EXPECTED_DIMENSION = 768
 EXPECTED_MAX_SEQUENCE_LENGTH = 512
 
 
-def load_model(device: str = "mps") -> SentenceTransformer:
+def load_model(device: str = "mps", *, revision: str | None = None) -> SentenceTransformer:
     """Load GTR-T5-large on the requested device."""
+    snapshot = {"revision": revision, "local_files_only": True} if revision else {}
 
     model = SentenceTransformer(
         MODEL_NAME,
         device=device,
+        **snapshot,
     )
 
     if model.get_embedding_dimension() != EXPECTED_DIMENSION:

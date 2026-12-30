@@ -1,4 +1,4 @@
-"""Commit-message experiments. Phase 1 is the default. Use --phase 2.1 for the tokenizer audit."""
+"""Commit-message experiments. Phase 1 is the default. Use --phase 2.1 for the audit or 2.2 for targeted validation."""
 
 import argparse
 from pathlib import Path
@@ -8,8 +8,12 @@ from .config import ENCODERS, FULL_ROWS, INVESTIGATIONS, TOKENIZERS, AuditConfig
 
 def main(argv=None):
     selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    selector.add_argument("--phase", choices=("1", "2.1"), default="1")
+    selector.add_argument("--phase", choices=("1", "2.1", "2.2"), default="1")
     phase, remaining = selector.parse_known_args(argv)
+    if phase.phase == "2.2":
+        from .phase2.chunking_validation.runner import validation_main
+
+        return validation_main(remaining, selector)
     if phase.phase == "2.1":
         return audit_main(remaining, selector)
 

@@ -13,14 +13,16 @@ EXPECTED_MAX_SEQUENCE_LENGTH = 8192
 TASKS = ("classification", "text_matching")
 
 
-def load_model(device: str = "mps"):
+def load_model(device: str = "mps", *, revision: str | None = None):
     """Load Jina Embeddings v3 and its tokenizer."""
+    snapshot = {"revision": revision, "local_files_only": True} if revision else {}
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, **snapshot)
 
     model = AutoModel.from_pretrained(
         MODEL_NAME,
         dtype=torch.float32,
+        **snapshot,
     )
 
     model.to(device)
@@ -30,7 +32,7 @@ def load_model(device: str = "mps"):
         model.load_adapter(
             MODEL_NAME,
             adapter_name=task,
-            adapter_kwargs={"subfolder": task},
+            adapter_kwargs={"subfolder": task, **snapshot},
         )
 
     registered_adapters = set(model.peft_config.keys())

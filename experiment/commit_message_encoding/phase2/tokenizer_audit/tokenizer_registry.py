@@ -70,17 +70,20 @@ class Pipeline:
         }
 
 
-def load_pipeline(specs):
+def load_pipeline(specs, *, expected_revision=None):
     from transformers import AutoProcessor, AutoTokenizer, PreTrainedTokenizerBase
     from transformers.utils import cached_file
 
     spec = specs[0]
     model_id = spec.model_id
     # Resolve the tokenizer configuration only, then use that snapshot consistently.
-    config_path = cached_file(model_id, "tokenizer_config.json", local_files_only=True)
+    pin = {"revision": expected_revision} if expected_revision else {}
+    config_path = cached_file(model_id, "tokenizer_config.json", local_files_only=True, **pin)
     snapshot = Path(config_path).parent
     revision = (snapshot.name if snapshot.parent.name == "snapshots"
                 and re.fullmatch(r"[a-f0-9]{40}", snapshot.name) else None)
+    if expected_revision and revision != expected_revision:
+        raise ValueError(f"Unexpected tokenizer snapshot for {model_id}")
     kwargs = {"revision": revision, "local_files_only": True}
     if spec.family in ("mpnet", "gtr_t5"):
         kwargs.update(sentence_transformer_settings(model_id, spec.limit, revision))

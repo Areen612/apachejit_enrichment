@@ -83,3 +83,32 @@ class Config:
             raise ValueError("invalid long-message safety limits")
         if any(not isfinite(t) or t <= 0 for t in (self.norm_atol, self.repeat_atol, self.repeat_rtol)):
             raise ValueError("tolerances must be positive and finite")
+
+
+@dataclass(frozen=True)
+class ValidationConfig:
+    stage: str = "compare"
+    hierarchy: str | None = None
+    dataset: Path = AuditConfig().dataset
+    phase1_dir: Path = PHASE1_REFERENCE
+    audit_dir: Path = AUDIT_DIR / "20261230T112025Z-ff243d8c"
+    output_dir: Path = AUDIT_DIR.parent / "chunking_validation"
+    inference: Config = Config(batch_sizes=(1, 4, 8, 16), repeats=2)
+    validation_batch: int = 4
+    evidence: tuple[Path, ...] = ()
+
+    def __post_init__(self):
+        if self.stage not in ("compare", "validate", "benchmark", "readiness"):
+            raise ValueError("Unknown Phase 2.2 stage")
+        if self.hierarchy not in ("default", "custom", None):
+            raise ValueError("Unknown hierarchy")
+        if self.stage != "compare" and not self.hierarchy:
+            raise ValueError("Supply --hierarchy after researcher review")
+        if len(self.evidence) != (3 if self.stage == "readiness" else 0):
+            raise ValueError("Only readiness requires --evidence COMPARE VALIDATE BENCHMARK")
+        sizes = self.inference.batch_sizes
+        if (tuple(sorted(sizes)) != sizes or max(sizes) > 16 or not 1 <= self.validation_batch <= 4
+                or self.inference.warmups > 5 or self.inference.repeats > 5
+                or self.inference.min_available_bytes < 1024**3 or self.inference.memory_interval < 0.01):
+            raise ValueError("Use increasing candidate sizes up to 16, validation batch 1-4, "
+                             "up to 5 warmups/repeats, at least 1 GiB reserve and interval >= 0.01s")

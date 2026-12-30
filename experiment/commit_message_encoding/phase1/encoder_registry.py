@@ -92,13 +92,15 @@ def tokenizer_revision(tokenizer):
 class Encoder:
     """One family at a time. Only the active configuration changes between adapters."""
 
-    def __init__(self, spec, device):
+    def __init__(self, spec, device, *, revision=None):
+        self.revision = revision
         self.spec = spec
         self.device = device
         self.model = self.tokenizer = None
 
     def load(self):
-        loaded = self.spec.module.load_model(device=self.device)
+        kwargs = {"revision": self.revision} if self.revision else {}
+        loaded = self.spec.module.load_model(device=self.device, **kwargs)
         if self.spec.family in ("jina", "commitbart"):
             self.model, self.tokenizer = loaded
         else:
