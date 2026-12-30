@@ -18,16 +18,27 @@ def measure(encoder, text):
     }
 
 
+def distribution(counts):
+    """Population standard deviation and linear percentiles over valid observations."""
+    counts = np.asarray(counts)
+    percentiles = (75, 90, 95, 99)
+    if not counts.size:
+        return dict.fromkeys(["min", "max", "mean", "std_population", "median",
+                              *(f"p{p}" for p in percentiles)])
+    return {
+        "min": counts.min().item(), "max": counts.max().item(), "mean": float(counts.mean()),
+        "std_population": float(counts.std()), "median": float(np.median(counts)),
+        **{f"p{p}": float(np.percentile(counts, p)) for p in percentiles},
+    }
+
+
 def statistics(rows):
     counts = np.array([row["tokens"] for row in rows])
     lost = sum(row["estimated_lost_tokens"] for row in rows)
     exceeded = sum(row["exceeds_limit"] for row in rows)
     total = int(counts.sum())
     return {
-        "messages": len(rows), "limit": rows[0]["limit"], "min": int(counts.min()),
-        "max": int(counts.max()), "mean": float(counts.mean()), "std_population": float(counts.std()),
-        "median": float(np.median(counts)),
-        **{f"p{p}": float(np.percentile(counts, p)) for p in (75, 90, 95, 99)},
+        "messages": len(rows), "limit": rows[0]["limit"], **distribution(counts),
         "total_tokens": total, "messages_exceeding": exceeded,
         "percentage_exceeding": 100 * exceeded / len(rows),
         "estimated_lost_tokens": lost, "estimated_lost_fraction": lost / total if total else 0.0,

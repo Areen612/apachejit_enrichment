@@ -32,28 +32,27 @@ class Sample:
         return {name: self.keys[name][row].as_py() for name in ["row", *KEYS]}
 
 
-def validate_sample(table: pa.Table, projects=PROJECTS, per_project=PER_PROJECT):
+def validate_rows(table: pa.Table, expected_rows, projects):
+    """Common identity, label and message checks, preserving Parquet row order."""
     missing = set(REQUIRED) - set(table.column_names)
     if missing:
         raise ValueError(f"Missing columns {sorted(missing)}")
-    if len(table) != projects * per_project:
-        raise ValueError(f"Expected {projects * per_project} rows, got {len(table)}")
+    if len(table) != expected_rows:
+        raise ValueError(f"Expected {expected_rows} rows, got {len(table)}")
     keys = list(zip(*(table[column].to_pylist() for column in KEYS)))
     if any(not isinstance(value, str) or not value.strip() for key in keys for value in key):
         raise ValueError("Missing or invalid composite key")
     if len(set(keys)) != len(keys):
         raise ValueError("Duplicate composite key")
     counts = Counter(project for project, _ in keys)
-    if len(counts) != projects or any(n != per_project for n in counts.values()):
+    if len(counts) != projects:
         raise ValueError("Unexpected project distribution")
-    if keys != sorted(keys):
-        raise ValueError("Sample order differs from the original project and commit_id ordering")
     labels = table["buggy"].to_pylist()
     if any(type(value) not in (int, bool) or value not in (0, 1) for value in labels):
         raise ValueError("buggy must contain binary labels")
     validation = {
         "rows": len(table), "projects": dict(counts), "positive_labels": sum(labels),
-        "order": "project, commit_id ascending in the original sample",
+        "order": "Parquet file order",
         "messages": {},
     }
     for name in (ORIGINAL, CLEAN):
@@ -65,6 +64,17 @@ def validate_sample(table: pa.Table, projects=PROJECTS, per_project=PER_PROJECT)
             "empty": values.count(""),
             "whitespace_only": sum(bool(value) and not value.strip() for value in values),
         }
+    return validation
+
+
+def validate_sample(table: pa.Table, projects=PROJECTS, per_project=PER_PROJECT):
+    validation = validate_rows(table, projects * per_project, projects)
+    if any(n != per_project for n in validation["projects"].values()):
+        raise ValueError("Unexpected project distribution")
+    keys = list(zip(*(table[column].to_pylist() for column in KEYS)))
+    if keys != sorted(keys):
+        raise ValueError("Sample order differs from the original project and commit_id ordering")
+    validation["order"] = "project, commit_id ascending in the original sample"
     if table[CLEAN].null_count:
         raise ValueError(f"Missing cleaned messages ({table[CLEAN].null_count})")
     index = table.select(KEYS + ["buggy"]).replace_schema_metadata(None)

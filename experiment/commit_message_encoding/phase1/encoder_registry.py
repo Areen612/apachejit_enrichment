@@ -34,6 +34,11 @@ class Spec:
     def model_id(self):
         return self.module.MODEL_NAME
 
+    def format_input(self, text):
+        if self.family == "commitbart":
+            return f"{self.module.MESSAGE_MARKER} {text}"
+        return text
+
 
 REGISTRY = {
     name: Spec(name, "jina", name.removeprefix("jina_")) if name.startswith("jina_")
@@ -130,9 +135,7 @@ class Encoder:
         return None
 
     def format_input(self, text):
-        if self.spec.family == "commitbart":
-            return f"{self.spec.module.MESSAGE_MARKER} {text}"
-        return text
+        return self.spec.format_input(text)
 
     def token_ids(self, text, *, truncate=False):
         """Use the ST input module, including any default prompt, for ST checkpoints."""

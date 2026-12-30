@@ -1,4 +1,4 @@
-"""Shared settings for the fixed-sample feasibility experiment."""
+"""Settings for commit-message representation experiments."""
 
 from dataclasses import dataclass
 from math import isfinite
@@ -14,6 +14,33 @@ FULL_ROWS = 106_674
 
 ENCODERS = ("mpnet", "jina_classification", "jina_text_matching", "gtr_t5", "commitbart")
 INVESTIGATIONS = ("tokenizer", "empty_messages", "long_messages", "benchmark", "embedding_validation")
+TOKENIZERS = tuple(dict.fromkeys("jina" if name.startswith("jina_") else name for name in ENCODERS))
+AUDIT_DIR = OUTPUT_DIR.parent / "phase2/tokenizer_audit"
+PHASE1_REFERENCE = OUTPUT_DIR / "20261229T135924Z-acc444ce"
+THRESHOLDS = (64, 128, 256, 384, 512, 768, 1024, 2048, 4096, 8192)
+
+
+@dataclass(frozen=True)
+class AuditConfig:
+    dataset: Path = OUTPUTS / "apachejit_commit_messages_preprocessed.parquet"
+    output_dir: Path = AUDIT_DIR
+    tokenizers: tuple[str, ...] = TOKENIZERS
+    batch_size: int = 256
+    longest: int = 30
+    thresholds: tuple[int, ...] = THRESHOLDS
+    phase1_dir: Path = PHASE1_REFERENCE
+
+    def __post_init__(self):
+        if (not self.tokenizers or len(set(self.tokenizers)) != len(self.tokenizers)
+                or not set(self.tokenizers) <= set(TOKENIZERS)):
+            raise ValueError(f"Choose distinct tokenizers from {TOKENIZERS}")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 4096:
+            raise ValueError("batch size must be between 1 and 4096")
+        if type(self.longest) is not int or not 1 <= self.longest <= FULL_ROWS:
+            raise ValueError("longest must be between 1 and the dataset size")
+        if (not self.thresholds or any(type(n) is not int or n <= 0 for n in self.thresholds)
+                or tuple(sorted(set(self.thresholds))) != self.thresholds):
+            raise ValueError("thresholds must be positive, distinct and increasing")
 
 
 @dataclass(frozen=True)

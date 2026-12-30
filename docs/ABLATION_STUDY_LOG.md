@@ -408,3 +408,65 @@ uv run python -m experiment.commit_message_encoding.run --encoder jina_classific
 Repeat `--encoder` for any of `mpnet`, `jina_classification`, `jina_text_matching`, `gtr_t5`, `commitbart`. Repeat `--investigation` for `tokenizer`, `empty_messages`, `long_messages`, `benchmark`, `embedding_validation`. Benchmarking always validates generated embeddings. Explicit embedding validation requires benchmarking in the same run. Device choices are `mps`, `cpu` and `cuda`. Use `--output-dir PATH` to change the parent directory. Dry runs check settings and the local sample without model loading, source scans or report writes.
 
 Each execution uses a new UTC timestamp and unique suffix under `outputs/experiments/commit_message_encoding/phase1/`. This extra directory level protects earlier comparisons from partial or filtered runs. Each run contains `experiment_config.json`, `dataset_validation.json`, `encoder_comparison.csv`, `encoder_comparison.json` and `experiment_report.md`. The `reports/` directory contains `token_lengths.parquet` and CSV tables for tokenizer statistics, empty and long messages, performance, memory, embedding validation and reproducibility as applicable. Additional error and skipped-check tables appear when needed. The `embeddings/` directory holds `sample_keys.parquet` with row, composite identity and label, and one validated `<encoder>.npy` per successful benchmark. Standalone diagnostic scripts use `outputs/investigation/`.
+
+---
+
+## 12. Phase 2.1 tokenizer audit implementation — 2026-12-29
+
+**Implementation and lightweight verification complete. Full-dataset execution pending.** The Phase 1 findings report records run `20261229T135924Z-acc444ce` and retains all five configurations. Its 150-row sample had no over-limit inputs. The full-data audit will determine coverage independently. This entry records implementation choices and checks only.
+
+### 12.1 Scope and architecture
+
+The preferred direction is standard encoding for messages within each configured limit and future tokenizer-aware, structure-preserving chunking for longer messages. The intention is to retain content without deliberate truncation. LangChain is a candidate for Phase 2.2. Splitters, separators, overlap, aggregation, empty-message representation, memory safeguards and final input policies remain open until the Phase 2.1 evidence is reviewed.
+
+- Updated `experiment/commit_message_encoding/config.py` and `run.py` with audit settings and explicit `--phase 2.1` routing. The default entry point still runs Phase 1.
+- Extracted reusable row validation in `phase1/dataset.py`, input formatting on `Spec` in `phase1/encoder_registry.py` and distribution calculations in `phase1/tokenizer_audit.py`. Phase 1 retains its balanced sample, sorted keys and cleaned-input requirements. Reused family grouping, revision lookup, environment metadata and JSON writing from Phase 1.
+- Added `phase2/__init__.py` and `phase2/tokenizer_audit/__init__.py` under `experiment/commit_message_encoding/`. The new audit package contains the modules below.
+
+| Module | Responsibility |
+| --- | --- |
+| `dataset.py` | Footer preflight, five-column projection, row integrity, source order, class and message counts, fingerprints |
+| `tokenizer_registry.py` | Local tokenizer loading, saved preprocessing settings, checkpoint and class checks, mapping five configurations to four pipelines |
+| `token_lengths.py` | Bounded untruncated batches, structural and pooling counts, overflow, keyed per-message records |
+| `coverage_analysis.py` | Distributions, thresholds, project and label descriptions, empty cases, longest messages and their union |
+| `chunking_estimates.py` | Capacity-based lower bounds and workload summaries |
+| `consistency.py` | Phase 1 per-key comparisons, metadata checks and discrepancy records |
+| `runner.py`, `reporting.py` | Serial execution, progress, timings, error handling, unique run directories and reports |
+
+No dependency changes were required. The installed Transformers, Sentence Transformers, pandas, PyArrow and NumPy versions support the implementation. The production encoder modules, preprocessing pipeline, Phase 1 findings and README retain their existing contents.
+
+### 12.2 Source and tokenizer contracts
+
+The audit projects `project`, `commit_id`, `buggy`, `commit_message` and `commit_message_clean` from the cleaned Parquet file. It verifies 106,674 rows, 15 projects, unique nonblank composite keys, binary labels and text types before tokenization. It retains zero-based Parquet row order and records project counts, class totals, missing values, empty strings and whitespace-only inputs. The file SHA-256 is streamed separately from the column projection. A second SHA-256 follows the preprocessing investigation's ordered compact JSON message convention. The historical count of 72 exactly empty cleaned messages and the message fingerprint are comparison references. Differences are recorded alongside the observed values. Missing cleaned values retain their identities with null measurements.
+
+The CPU audit uses cached files only. It resolves the tokenizer configuration snapshot, checks its revision where available and verifies tokenizer identity, class and fast-tokenizer setting. It never constructs a SentenceTransformer or AutoModel. MPNet and GTR-T5 use the same AutoProcessor path and sequence-limit settings as the installed Sentence Transformers 6.3.0 input module. The current saved configurations have no default prompt or extra lowercasing. Plain strings pass through without extra stripping. The processor retains its native normalization. The loader rejects unsupported changes to that contract. Jina uses AutoTokenizer once for both adapters, preserving the configured 8,192-token limit separately from the reported tokenizer maximum of 8,194. CommitBART uses AutoTokenizer with `use_fast=False` and the shared `[MSG]` plus space prefix.
+
+Offline checks on synthetic inputs confirmed the cached tokenizer classes and framing counts. MPNet and Jina insert two framing tokens, GTR-T5 inserts one, and CommitBART adds one end token plus the explicit marker. The audit rechecks framing on each measured input. Unknown IDs belong to content. Only the injected marker contributes to framing, even when a literal marker appears in the message. CommitBART's production mask excludes all registered special IDs, including unknown IDs, and all marker IDs. The other pipelines pool all attended tokens. Pooling eligibility describes the untruncated sequence and does not predict an embedding.
+
+The raw Phase 1 archive was absent from this checkout. The audit checks `reports/token_lengths.parquet`, `embeddings/sample_keys.parquet` and `experiment_config.json` under the reference directory. It matches the 150 pilot keys, limits, lengths and overflow flags independently for both Jina adapters and the other configurations. It also checks labels, formatting, tokenizer identity and available revisions. Historical maxima are secondary checks. Missing files produce skipped or partial checks. Discrepancies retain row-level evidence and cause a nonzero exit. Matching lengths cannot establish identical token IDs. Immutable model and adapter revisions and license verification remain outstanding.
+
+### 12.3 Statistical conventions
+
+- Use all valid observations, including blanks and extremes. Report population standard deviation and linearly interpolated percentiles through 99.9 for total input and content lengths. Per-message excess fractions include zero-overflow cases with positive total length. Undefined ratios are unavailable.
+- Excess equals the positive part of total length minus the configured limit. Message percentages use valid messages in the relevant group. Token percentages use total input tokens in that group. Affected-only excess statistics use over-limit messages. Excess is hypothetical exposure. Thresholds above the configured limit are descriptive.
+- Project, label and project-by-label groups use their own denominators. Empty-case percentages use all rows in each group. The analysis is descriptive and labels do not affect encoding decisions.
+- The longest 30 inputs per tokenizer use descending total length and ascending source row for ties. Character counts use Unicode code points and word counts use whitespace splitting. Retrieval uses composite keys and original row positions.
+- With content count C and verified fixed framing F, capacity K equals the configured limit minus F. A nonempty input contributes at least one unit and otherwise uses ceil(C / K). Empty and whitespace-only inputs contribute zero to this planning baseline. Missing inputs and unknown capacities yield unavailable estimates. Additional units compare against one per nonempty message. The estimates assume unchanged content tokenization, repeated framing and no overlap. Real splitting can require more units. The estimates do not imply runtime or a final policy.
+
+### 12.4 Verification and execution
+
+Added `tests/test_phase2_tokenizer_audit.py` and `tests/test_phase2_runner.py`. The combined offline command `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/python -m pytest -q tests/test_phase1_*.py tests/test_phase2_*.py` produced **92 passed in 8.53 seconds**. Tests cover projected synthetic datasets, bounded tokenization, framing, pooling eligibility, summaries, missing and discrepant references, partial failures, CLI routing and output isolation. Model construction and embedding functions are blocked in the loader and runner tests. Four synthetic rows yielded 16 primary records across the four pipelines. Offline cached-tokenizer checks used synthetic text only. Syntax compilation, CLI help, the default Phase 1 dry run, complete and filtered Phase 2.1 dry runs and `git diff --check` passed.
+
+The Phase 2.1 dry run verified the Parquet footer and expected workload of 426,696 primary records. It did not read the full message view or create results. The actual full-dataset audit, independent empty-count verification and reference comparison remain pending. No tokenizer downloads, model weights, inference or embedding generation were involved.
+
+Run from the repository root on the Mac mini.
+
+```bash
+uv run python -m experiment.commit_message_encoding.run --phase 2.1 --help
+uv run python -m experiment.commit_message_encoding.run --phase 2.1 --dry-run
+uv run python -m experiment.commit_message_encoding.run --phase 2.1
+```
+
+Use `--phase1-dir PATH` to point to the original run directory if restored elsewhere. The default reference is `outputs/experiments/commit_message_encoding/phase1/20261229T135924Z-acc444ce/`. Override `--dataset`, `--output-dir`, `--batch-size` (default 256), `--longest` (default 30) and `--thresholds` as needed. Repeat `--tokenizer` for `mpnet`, `jina`, `gtr_t5` or `commitbart`. The default thresholds are 64, 128, 256, 384, 512, 768, 1024, 2048, 4096 and 8192.
+
+Each execution creates a unique directory at `outputs/experiments/commit_message_encoding/phase2/tokenizer_audit/<run_id>/`. It contains `experiment_config.json`, `dataset_validation.json`, `audit_summary.json` and `audit_report.md`. Under `reports/`, `token_lengths.parquet` contains one row per source commit and tokenizer with identity, label, text flags, lengths, framing, unknown and pooling counts, exposure, capacity and minimum units. `empty_message_identities.parquet` contains flagged rows. `phase1_consistency.json` records reference availability and differences. CSV tables cover tokenizer statistics, sequence-limit exposure, threshold coverage, project and label groups, empty-message summaries, longest messages and their union, overall and project chunk estimates, and execution statistics. Completed pipelines remain available after a later tokenizer failure. Review the status and reference checks before interpreting the audit.
